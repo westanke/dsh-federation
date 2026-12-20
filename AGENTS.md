@@ -50,7 +50,7 @@
 ## 2. 命令（本地唯一可信口径）
 
 ```sh
-node test/<name>.mjs            # 单套 e2e（13 套）
+node test/<name>.mjs            # 单套 e2e（17 套）
 for t in test/*.mjs; do node "$t" || break; done   # 全量回归
 node --check <file>             # 语法检查（JS 无 typecheck，build 不查类型）
 npm pack --dry-run              # 发布前门禁：确认 files 覆盖 CLI/新模块
@@ -58,7 +58,7 @@ npm publish                     # 发版（需用户明确同意）
 ```
 
 **铁律**：
-- **提交前跑全量 e2e**，不是单套。13 套全绿且退出码 0 才算过。
+- **提交前跑全量 e2e**，不是单套。17 套全绿且退出码 0 才算过。
 - **发版前必须 `npm pack --dry-run`**，确认 `cli.mjs` 与 `host/*.js` 等新文件在包内；漏一个就是「装包后功能不可用」。
 - 产物用 `npm pack`，**不用 `pnpm pack`**——本地产物与 npm 上那份的 shasum/integrity 必须一致。
 - 仓库无 `pnpm check`；`node --check` + e2e + `npm pack --dry-run` 就是三道门。
@@ -70,7 +70,7 @@ npm publish                     # 发版（需用户明确同意）
 
 ```
 index.js                 ← 插件入口：配置、REST 管理面、diagnostics、panel inject
-client.js                ← Web 面板（React 胶囊 + popover），同源 fetch
+client.js                ← Web 面板（React 插件页独立 tab，root scope），同源 fetch
 cli.mjs                  ← 命令行：status/health/.../model/file/ticket
 host/
   daemon.js              ← 联邦状态机：peer 管理、invoke 路由、帧分发
@@ -83,7 +83,7 @@ locale/*.json            ← 国际化文案
 docs/DETAIL.md / .zh.md  ← 协议与实现细节（改 wire 必须同步）
 docs/TECHNICAL.md / .en.md ← 机器向技术参考：配置字段/REST 全表/架构/验证状态/跨网段
 调查报告/               ← 调研报告（gitignore，不入库）
-test/*.mjs               ← e2e（13 套）
+test/*.mjs               ← e2e（17 套）
 ```
 
 **铁律**：
@@ -98,7 +98,7 @@ test/*.mjs               ← e2e（13 套）
 | 层 | 命令 | 说明 |
 |---|---|---|
 | 语法 | `node --check <file>` | 改动过的 JS 必跑 |
-| 单元/e2e | `node test/*.mjs` | 13 套；`context` / `file-transfer` 是新能力的核心回归 |
+| 单元/e2e | `node test/*.mjs` | 17 套；`context` / `file-transfer` / `entry-slot` 是新能力的核心回归 |
 | 打包 | `npm pack --dry-run` | 发布前最后一道闸 |
 | 真机 | 人工 | **单测绿 ≠ 行为对**；面板渲染、两台物理主机经公网 NAT 连通必须真机确认 |
 
@@ -134,6 +134,7 @@ test/*.mjs               ← e2e（13 套）
 - `失败不回显路径` — 内核错误文本可能含宿主绝对路径，一律收敛成固定码。
 - `默认模型优先级` — 单次 params > 运行时 `/federation/model` > config > 宿主默认。
 - `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`；机器向内容写进 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`，别堆回 README（README 只留快速上手）。
+- `会话级槽位新会话丢 entry` — 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位，新会话声明重建时 entry 丢失；用 root scope 的 `plugins.tab` 之类。回归见 `test/entry-slot.mjs`。
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 

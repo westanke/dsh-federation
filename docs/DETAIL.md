@@ -1,7 +1,9 @@
-![联邦协同面板](preview.svg)
+![Federation Network tab on the plugins page](preview.svg)
 
-在对话输入框下方显示一条紧凑胶囊：状态点 + peer 数量。点开是可交互面板——列出已连接的 DSH 节点，选一个节点、输入任务，点「派活」即可让对端的 DSH agent 真正执行，结果直接显示在面板里。
+A standalone "Federation Network" tab is registered on the DSH plugins page (root scope, not tied to session switches): a status dot + peer count and four sections (Task / Room / Files / Settings) laid out directly. List connected DSH nodes, pick one, enter a task, and click "Dispatch" to have the remote DSH agent really execute it; results show in the panel.
 
-未配置联邦 daemon 时（缺 peerId/listenPort），胶囊显示「未启用」，不展示任何虚构节点。
+When the federation daemon is unconfigured (missing peerId/listenPort), the panel shows "not enabled" and no fake nodes.
+
+> **Why a plugins-page tab instead of a capsule below the input**: the entry used to be injected into the session-scoped `conversation.composer.dock` slot; when a new session rebuilt that slot's declaration, the plugin's entry was lost, so "new sessions had no federation entry". The plugins-page tab is root scope, declared once for the app's lifetime, and unaffected by session switches.
 
 Configuration is in the [technical reference](TECHNICAL.en.md) under "Configuration": each side sets peerId/listenPort, lists the other in allowedPeers, one side sets dialHost/dialPort, and specifies the local provider/model for remote tasks.

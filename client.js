@@ -1,9 +1,9 @@
 /**
  * 联邦编排面板 —— Client 半（真实数据版）。
  *
- * 注入 conversation.composer.dock：输入框下方一条紧凑胶囊（peer 数 + 状态点），
- * 点开是 popover：peer 列表 + 派活输入 + 结果。数据全部来自同源 REST /federation/*，
- * 由本插件 Host 半提供。不伪造 peer——daemon 缺席时显示「未启用」。
+ * 作为插件页独立 tab（plugins.tab，root scope）注册：派活 / 房间 / 文件 / 设置四个分区直接铺开，
+ * 不再依赖会话级 conversation.composer.dock 槽位（该槽位在新会话声明重建时 entry 会丢失）。
+ * 数据全部来自同源 REST /federation/*，由本插件 Host 半提供；daemon 缺席时显示「未启用」。
  *
  * 外观严格对齐 DSH Web：StateDot 的 data-state 状态点、紧凑胶囊、--dsw-alias-* 白名单 token。
  */
@@ -66,28 +66,25 @@ window.__ModuleLoader__.load({
     }
     const pick = l => String(l || '').toLowerCase().startsWith('zh') ? STRINGS.zh : STRINGS.en
 
+    function readLocaleId(locale) {
+      if (locale) {
+        const snap = typeof locale.getSnapshot === 'function'
+          ? locale.getSnapshot()
+          : (typeof locale.getLocale === 'function' ? locale.getLocale() : null)
+        if (snap && snap.active) return snap.active
+      }
+      return typeof navigator !== 'undefined' ? navigator.language : ''
+    }
+
     function css() {
       return [
-        '.dsh-fed-wrap{position:relative;display:inline-flex;max-width:100%;}',
-        '.dsh-fed-card{',
-        'display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;box-sizing:border-box;',
-        'min-width:0;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);',
-        'border-radius:8px;font-family:inherit;font-size:12px;font-weight:500;line-height:18px;',
-        'white-space:nowrap;cursor:pointer;transition:background-color 160ms ease-out,border-color 160ms ease-out;',
-        '}',
-        '.dsh-fed-card:hover{background:var(--dsw-alias-bg-layer-2);}',
+        '.dsh-fed-wrap{display:block;width:100%;max-width:100%;padding:12px;box-sizing:border-box;}',
         '.dsh-fed-dot{position:relative;display:inline-block;flex:none;width:10px;height:10px;}',
         '.dsh-fed-dot::after{content:"";position:absolute;inset:20%;border-radius:50%;background:currentColor;}',
         ".dsh-fed-dot[data-state='idle']{color:var(--dsw-alias-state-idle-primary);}",
         ".dsh-fed-dot[data-state='success']{color:var(--dsw-alias-state-success-primary);}",
         ".dsh-fed-dot[data-state='warning']{color:var(--dsw-alias-state-warn-primary);}",
         ".dsh-fed-dot[data-state='error']{color:var(--dsw-alias-state-error-primary);}",
-        '.dsh-fed-pop{',
-        'position:absolute;bottom:34px;left:0;z-index:30;width:min(360px,86vw);max-height:70vh;overflow:auto;',
-        'padding:12px;box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);',
-        'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;',
-        'box-shadow:0 8px 28px var(--dsw-alias-shadow-1,#0003);font-size:12px;line-height:18px;',
-        '}',
         '.dsh-fed-h{color:var(--dsw-alias-label-primary);font-weight:600;margin-bottom:8px;}',
         '.dsh-fed-muted{color:var(--dsw-alias-label-secondary);font-size:11px;}',
         '.dsh-fed-peer{display:flex;align-items:center;gap:6px;padding:5px 7px;margin-bottom:4px;',
@@ -124,21 +121,10 @@ window.__ModuleLoader__.load({
         '.dsh-fed-selrow select{width:100%;box-sizing:border-box;padding:6px 8px;font-family:inherit;font-size:12px;',
         'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-0);',
         'border:1px solid var(--dsw-alias-border-l1);border-radius:7px;}',
-        '@media (prefers-reduced-motion: reduce){.dsh-fed-card{transition:none;}}',
       ].join('')
     }
 
-    function makeCard(locale) {
-      function readLocaleId() {
-        if (locale) {
-          const snap = typeof locale.getSnapshot === 'function'
-            ? locale.getSnapshot()
-            : (typeof locale.getLocale === 'function' ? locale.getLocale() : null)
-          if (snap && snap.active) return snap.active
-        }
-        return typeof navigator !== 'undefined' ? navigator.language : ''
-      }
-
+    function makePanel(locale) {
       const getJSON = async (path, body) => {
         const res = await fetch(path, body === undefined
           ? { headers: { Accept: 'application/json' } }
@@ -149,9 +135,8 @@ window.__ModuleLoader__.load({
         return res.json()
       }
 
-      function FederationCard() {
-        const [localeId, setLocaleId] = useState(readLocaleId)
-        const [open, setOpen] = useState(false)
+      function FederationPanel() {
+        const [localeId, setLocaleId] = useState(() => readLocaleId(locale))
         const [peers, setPeers] = useState([])
         const [available, setAvailable] = useState(false)
         const [target, setTarget] = useState('')
@@ -173,7 +158,6 @@ window.__ModuleLoader__.load({
         const [cfgSecrets, setCfgSecrets] = useState({}) // 密钥草稿（空=维持原值）
         const [cfgBusy, setCfgBusy] = useState(false)
         const [cfgOut, setCfgOut] = useState(null)
-        const wrapRef = useRef(null)
         const t = pick(localeId)
 
         const refresh = useCallback(async () => {
@@ -194,15 +178,6 @@ window.__ModuleLoader__.load({
           const id = setInterval(refresh, 5000)
           return () => clearInterval(id)
         }, [refresh])
-        useEffect(() => {
-          if (!open) return
-          const onDoc = e => {
-            if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false)
-          }
-          document.addEventListener('mousedown', onDoc)
-          return () => document.removeEventListener('mousedown', onDoc)
-        }, [open])
-
         // 流式派活：读 SSE，逐 chunk 更新结果；start 事件带回 callId 供取消。
         const dispatch = async () => {
           if (!target || !prompt.trim() || busy) return
@@ -385,281 +360,277 @@ window.__ModuleLoader__.load({
         const state = !available ? 'idle' : busy ? 'warning' : out ? (out.ok ? 'success' : 'error') : 'success'
         const status = !available ? t.off : `${peers.length} ${t.peers} · ${t.online}`
 
-        return h('div', { className: 'dsh-fed-wrap', ref: wrapRef },
+        return h('div', { className: 'dsh-fed-wrap' },
           h('style', null, css()),
-          h('div', {
-            className: 'dsh-fed-card', role: 'button', tabIndex: 0,
-            'aria-expanded': open, 'data-state': state,
-            onClick: () => setOpen(v => !v),
-            onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(v => !v) } },
-          },
+          h('div', { className: 'dsh-fed-h' },
             h('span', { className: 'dsh-fed-dot', 'data-state': state, 'aria-hidden': 'true' }),
-            h('span', null, `${t.label} · ${status}`),
+            ' ', `${t.label} · ${status}`),
+          h('div', { className: 'dsh-fed-tabs' },
+            h('div', {
+              className: 'dsh-fed-tab', 'data-on': tab === 'invoke' ? '1' : '0',
+              onClick: () => setTab('invoke'),
+            }, t.tabInvoke),
+            h('div', {
+              className: 'dsh-fed-tab', 'data-on': tab === 'room' ? '1' : '0',
+              onClick: () => setTab('room'),
+            }, t.tabRoom),
+            h('div', {
+              className: 'dsh-fed-tab', 'data-on': tab === 'file' ? '1' : '0',
+              onClick: () => setTab('file'),
+            }, t.tabFile),
+            h('div', {
+              className: 'dsh-fed-tab', 'data-on': tab === 'settings' ? '1' : '0',
+              onClick: () => setTab('settings'),
+            }, t.tabSettings),
           ),
-          open && h('div', { className: 'dsh-fed-pop', role: 'dialog' },
-            h('div', { className: 'dsh-fed-h' }, t.label),
-            h('div', { className: 'dsh-fed-tabs' },
+          tab === 'invoke' && h('div', { className: 'dsh-fed-muted' }, t.hint),
+          tab === 'invoke' && (peers.length === 0
+            ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.noPeers)
+            : h('div', { style: { marginTop: 8 } }, peers.map(p =>
               h('div', {
-                className: 'dsh-fed-tab', 'data-on': tab === 'invoke' ? '1' : '0',
-                onClick: () => setTab('invoke'),
-              }, t.tabInvoke),
-              h('div', {
-                className: 'dsh-fed-tab', 'data-on': tab === 'room' ? '1' : '0',
-                onClick: () => setTab('room'),
-              }, t.tabRoom),
-              h('div', {
-                className: 'dsh-fed-tab', 'data-on': tab === 'file' ? '1' : '0',
-                onClick: () => setTab('file'),
-              }, t.tabFile),
-              h('div', {
-                className: 'dsh-fed-tab', 'data-on': tab === 'settings' ? '1' : '0',
-                onClick: () => setTab('settings'),
-              }, t.tabSettings),
-            ),
-            tab === 'invoke' && h('div', { className: 'dsh-fed-muted' }, t.hint),
-            tab === 'invoke' && (peers.length === 0
-              ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.noPeers)
-              : h('div', { style: { marginTop: 8 } }, peers.map(p =>
-                h('div', {
-                  key: p.id, className: 'dsh-fed-peer', 'data-sel': target === p.id ? '1' : '0',
-                  onClick: () => setTarget(p.id),
-                },
-                  h('span', { className: 'dsh-fed-dot', 'data-state': p.online ? 'success' : 'idle' }),
-                  h('span', null, p.name || p.id),
-                  h('span', { className: 'dsh-fed-muted', style: { marginLeft: 'auto' } },
-                    (p.capabilities || []).join(', ')),
-                )))),
-            tab === 'invoke' && available && h('div', { className: 'dsh-fed-sel' },
-              h('input', {
-                className: 'dsh-fed-input', value: target, readOnly: true,
-                'aria-label': t.target, placeholder: t.target,
-              }),
-              h('textarea', {
-                className: 'dsh-fed-ta', value: prompt, 'aria-label': t.prompt,
-                placeholder: t.prompt, onChange: e => setPrompt(e.target.value),
-              }),
-              h('textarea', {
-                className: 'dsh-fed-ta', value: contextText, 'aria-label': t.context,
-                placeholder: t.context, onChange: e => setContextText(e.target.value),
-                style: { minHeight: 44 },
-              }),
-              h('input', {
-                className: 'dsh-fed-input', value: modelText, 'aria-label': t.model,
-                placeholder: t.model, onChange: e => setModelText(e.target.value),
-              }),
-              h('div', { style: { display: 'flex', gap: 6 } },
-                h('button', {
-                  className: 'dsh-fed-btn', disabled: busy || !target || !prompt.trim(),
-                  onClick: dispatch,
-                }, busy ? t.sending : t.send),
-                busy && h('button', {
-                  className: 'dsh-fed-btn', onClick: cancelInvoke,
-                  style: { background: 'var(--dsw-alias-state-error-primary, #c0392b)' },
-                }, t.cancel)),
-              busy && h('div', { className: 'dsh-fed-muted' }, t.streaming),
-            ),
-            tab === 'invoke' && out && h('div', {
-              className: 'dsh-fed-out', 'data-ok': out.ok ? '1' : '0',
-            }, [
-              `${out.ok ? t.ok : t.fail}: ${out.text}`,
-              out.sessionId ? h('div', { className: 'dsh-fed-muted' },
-                `${t.session}: ${out.sessionId}`) : null,
-              out.model ? h('div', { className: 'dsh-fed-muted' }, `model: ${out.model}`) : null,
-            ]),
-            tab === 'room' && h('div', null,
-              h('div', { className: 'dsh-fed-muted' }, t.roomHint),
-              h('div', { style: { marginTop: 6, maxHeight: 140, overflow: 'auto' } },
-                messages.length === 0
-                  ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 4 } }, t.roomEmpty)
-                  : messages.map((m, i) =>
-                    h('div', { key: `${m.sequence}-${i}`, className: 'dsh-fed-msg' },
-                      h('div', { className: 'dsh-fed-msg-meta' },
-                        `${m.peerId || m.name || '?'} · ${m.roomId || 'default'}`),
-                      h('div', null, m.text)))),
-              h('div', { className: 'dsh-fed-room-row' },
-                h('input', {
-                  className: 'dsh-fed-input', value: roomTarget,
-                  'aria-label': t.roomTarget, placeholder: t.roomTarget,
-                  onChange: e => setRoomTarget(e.target.value),
-                }),
-                h('button', {
-                  className: 'dsh-fed-btn', disabled: !roomText.trim(),
-                  onClick: sendRoom,
-                }, t.roomSend),
-              ),
-                  h('textarea', {
-                    className: 'dsh-fed-ta', value: roomText, 'aria-label': t.roomHint,
-                    placeholder: t.roomHint, onChange: e => setRoomText(e.target.value),
-                  }),
-              ),
-            tab === 'file' && h('div', null,
-              h('div', { className: 'dsh-fed-muted' }, t.fileHint),
-              h('div', { style: { marginTop: 6, maxHeight: 140, overflow: 'auto' } },
-                files.length === 0
-                  ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 4 } }, t.fileEmpty)
-                  : files.map(f =>
-                    h('div', { key: f.name, className: 'dsh-fed-msg' },
-                      h('div', { className: 'dsh-fed-msg-meta' },
-                        `${f.name} · ${Math.round((f.size || 0) / 1024)}KB · ${t.fileFrom} ${f.from || '?'}`),
-                      h('div', { style: { display: 'flex', gap: 8, marginTop: 2 } },
-                        h('a', {
-                          href: `/federation/file/download?name=${encodeURIComponent(f.name)}`,
-                          className: 'dsh-fed-muted',
-                        }, t.fileDownload),
-                        h('span', {
-                          className: 'dsh-fed-muted', role: 'button',
-                          style: { cursor: 'pointer' },
-                          onClick: () => removeFile(f.name),
-                        }, t.fileRemove),
-                      )))),
-              h('div', { style: { marginTop: 6, display: 'flex', gap: 6 } },
-                h('input', {
-                  className: 'dsh-fed-input', value: filePath, 'aria-label': t.filePath,
-                  placeholder: t.filePath, onChange: e => setFilePath(e.target.value),
-                }),
-                h('button', {
-                  className: 'dsh-fed-btn', disabled: fileBusy || !target || !filePath.trim(),
-                  onClick: sendFile,
-                }, fileBusy ? t.sending : t.fileSend),
-              ),
-              fileOut && h('div', {
-                className: 'dsh-fed-out', 'data-ok': fileOut.ok ? '1' : '0',
-              }, fileOut.ok
-                ? `${t.fileSent}: ${fileOut.name || ''}${fileOut.size ? ` (${Math.round(fileOut.size / 1024)}KB)` : ''}`
-                : `${t.fail}: ${fileOut.code || 'runtime-error'}`),
-            ),
-            tab === 'settings' && h('div', null,
-              h('div', { className: 'dsh-fed-muted' }, t.settingsHint),
-              !cfg
-                ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.off)
-                : h('div', { style: { marginTop: 8 } },
-                  // 必填/可编辑字段
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fPeerId),
-                    h('input', {
-                      className: 'dsh-fed-input', value: cfgDraft.peerId ?? '',
-                      'aria-label': t.fPeerId, onChange: e => setCfgField('peerId', e.target.value),
-                    })),
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fName),
-                    h('input', {
-                      className: 'dsh-fed-input', value: cfgDraft.name ?? '',
-                      'aria-label': t.fName, onChange: e => setCfgField('name', e.target.value),
-                    })),
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fListenPort),
-                    h('input', {
-                      className: 'dsh-fed-input', type: 'number', min: 0, max: 65535,
-                      value: cfgDraft.listenPort ?? 0,
-                      'aria-label': t.fListenPort,
-                      onChange: e => setCfgField('listenPort', Number(e.target.value)),
-                    })),
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fListenHost),
-                    h('input', {
-                      className: 'dsh-fed-input', value: cfgDraft.listenHost ?? '127.0.0.1',
-                      'aria-label': t.fListenHost, onChange: e => setCfgField('listenHost', e.target.value),
-                    })),
-                  h('div', { className: 'dsh-fed-selrow' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fTransport),
-                    h('select', {
-                      value: cfgDraft.transportMode ?? 'direct',
-                      'aria-label': t.fTransport,
-                      onChange: e => setCfgField('transportMode', e.target.value),
-                    }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, `${t.fAllowedPeers}`),
-                    h('input', {
-                      className: 'dsh-fed-input',
-                      value: Array.isArray(cfgDraft.allowedPeers) ? cfgDraft.allowedPeers.join(', ') : (cfgDraft.allowedPeers ?? ''),
-                      'aria-label': t.fAllowedPeers,
-                      onChange: e => setCfgField('allowedPeers', e.target.value),
-                    })),
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, `${t.fAuthToken}（${t.fSecretHint}）`),
-                    h('input', {
-                      className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
-                      value: cfgSecrets.authToken ?? '', placeholder: cfg.secrets?.authToken ? t.settingsSet : t.settingsUnset,
-                      'aria-label': t.fAuthToken, onChange: e => setCfgSecret('authToken', e.target.value),
-                    })),
-                  // 会合方式选择
-                  h('div', { className: 'dsh-fed-selrow' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fRendezvousBackend),
-                    h('select', {
-                      value: cfgDraft.rendezvousBackend ?? 'http',
-                      'aria-label': t.fRendezvousBackend,
-                      onChange: e => setCfgField('rendezvousBackend', e.target.value),
-                    }, ['http', 'git'].map(m => h('option', { key: m, value: m }, m)))),
-                  cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fRendezvousUrl),
-                    h('input', {
-                      className: 'dsh-fed-input', value: cfgDraft.rendezvousUrl ?? '',
-                      'aria-label': t.fRendezvousUrl, onChange: e => setCfgField('rendezvousUrl', e.target.value),
-                    })),
-                  cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, `${t.fRendezvousToken}（${t.fSecretHint}）`),
-                    h('input', {
-                      className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
-                      value: cfgSecrets.rendezvousToken ?? '',
-                      placeholder: cfg.secrets?.rendezvousToken ? t.settingsSet : t.settingsUnset,
-                      'aria-label': t.fRendezvousToken,
-                      onChange: e => setCfgSecret('rendezvousToken', e.target.value),
-                    })),
-                  cfgDraft.rendezvousBackend === 'git' && h('div', null,
-                    h('div', { className: 'dsh-fed-selrow' },
-                      h('label', { className: 'dsh-fed-muted' }, t.fGitPlatform),
-                      h('select', {
-                        value: cfgDraft.gitPlatform ?? 'gitee',
-                        'aria-label': t.fGitPlatform,
-                        onChange: e => setCfgField('gitPlatform', e.target.value),
-                      }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
-                    h('div', { className: 'dsh-fed-field' },
-                      h('label', { className: 'dsh-fed-muted' }, t.fGitOwner),
-                      h('input', {
-                        className: 'dsh-fed-input', value: cfgDraft.gitOwner ?? '',
-                        'aria-label': t.fGitOwner, onChange: e => setCfgField('gitOwner', e.target.value),
-                      })),
-                    h('div', { className: 'dsh-fed-field' },
-                      h('label', { className: 'dsh-fed-muted' }, t.fGitRepo),
-                      h('input', {
-                        className: 'dsh-fed-input', value: cfgDraft.gitRepo ?? '',
-                        'aria-label': t.fGitRepo, onChange: e => setCfgField('gitRepo', e.target.value),
-                      }))),
-                  // 自动获取项：只读展示来源，不给输入框
-                  h('div', { className: 'dsh-fed-h', style: { marginTop: 10 } }, t.settingsAuto),
-                  h('div', { className: 'dsh-fed-auto' },
-                    `${t.fHostId}: ${cfg.auto?.hostId?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.hostId?.source ?? '—'}`),
-                  h('div', { className: 'dsh-fed-auto' },
-                    `${t.fGitToken}: ${cfg.auto?.gitToken?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.gitToken?.source || '—'}`),
-                  h('div', { className: 'dsh-fed-auto' },
-                    `${t.fIrohBinary}: ${cfg.auto?.irohBinary?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.irohBinary?.source ?? '—'}`),
-                  h('div', { className: 'dsh-fed-auto' },
-                    `${t.fIrohTicket}: ${cfg.auto?.irohTicket?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.irohTicket?.source || '—'}`),
-                  h('div', { className: 'dsh-fed-auto' },
-                    `${t.fModel}: ${cfg.auto?.model?.provider ?? '—'} / ${cfg.auto?.model?.model ?? '—'}`),
-                  h('button', {
-                    className: 'dsh-fed-btn', style: { marginTop: 8 },
-                    disabled: cfgBusy || !cfg.writable, onClick: saveConfig,
-                  }, cfgBusy ? t.settingsSaving : t.settingsSave),
-                  cfgOut && h('div', {
-                    className: 'dsh-fed-out', 'data-ok': cfgOut.ok ? '1' : '0',
-                  }, cfgOut.text),
-                )),
+                key: p.id, className: 'dsh-fed-peer', 'data-sel': target === p.id ? '1' : '0',
+                onClick: () => setTarget(p.id),
+              },
+                h('span', { className: 'dsh-fed-dot', 'data-state': p.online ? 'success' : 'idle' }),
+                h('span', null, p.name || p.id),
+                h('span', { className: 'dsh-fed-muted', style: { marginLeft: 'auto' } },
+                  (p.capabilities || []).join(', ')),
+              )))),
+          tab === 'invoke' && available && h('div', { className: 'dsh-fed-sel' },
+            h('input', {
+              className: 'dsh-fed-input', value: target, readOnly: true,
+              'aria-label': t.target, placeholder: t.target,
+            }),
+            h('textarea', {
+              className: 'dsh-fed-ta', value: prompt, 'aria-label': t.prompt,
+              placeholder: t.prompt, onChange: e => setPrompt(e.target.value),
+            }),
+            h('textarea', {
+              className: 'dsh-fed-ta', value: contextText, 'aria-label': t.context,
+              placeholder: t.context, onChange: e => setContextText(e.target.value),
+              style: { minHeight: 44 },
+            }),
+            h('input', {
+              className: 'dsh-fed-input', value: modelText, 'aria-label': t.model,
+              placeholder: t.model, onChange: e => setModelText(e.target.value),
+            }),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h('button', {
+                className: 'dsh-fed-btn', disabled: busy || !target || !prompt.trim(),
+                onClick: dispatch,
+              }, busy ? t.sending : t.send),
+              busy && h('button', {
+                className: 'dsh-fed-btn', onClick: cancelInvoke,
+                style: { background: 'var(--dsw-alias-state-error-primary, #c0392b)' },
+              }, t.cancel)),
+            busy && h('div', { className: 'dsh-fed-muted' }, t.streaming),
           ),
+          tab === 'invoke' && out && h('div', {
+            className: 'dsh-fed-out', 'data-ok': out.ok ? '1' : '0',
+          }, [
+            `${out.ok ? t.ok : t.fail}: ${out.text}`,
+            out.sessionId ? h('div', { className: 'dsh-fed-muted' },
+              `${t.session}: ${out.sessionId}`) : null,
+            out.model ? h('div', { className: 'dsh-fed-muted' }, `model: ${out.model}`) : null,
+          ]),
+          tab === 'room' && h('div', null,
+            h('div', { className: 'dsh-fed-muted' }, t.roomHint),
+            h('div', { style: { marginTop: 6, maxHeight: 140, overflow: 'auto' } },
+              messages.length === 0
+                ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 4 } }, t.roomEmpty)
+                : messages.map((m, i) =>
+                  h('div', { key: `${m.sequence}-${i}`, className: 'dsh-fed-msg' },
+                    h('div', { className: 'dsh-fed-msg-meta' },
+                      `${m.peerId || m.name || '?'} · ${m.roomId || 'default'}`),
+                    h('div', null, m.text)))),
+            h('div', { className: 'dsh-fed-room-row' },
+              h('input', {
+                className: 'dsh-fed-input', value: roomTarget,
+                'aria-label': t.roomTarget, placeholder: t.roomTarget,
+                onChange: e => setRoomTarget(e.target.value),
+              }),
+              h('button', {
+                className: 'dsh-fed-btn', disabled: !roomText.trim(),
+                onClick: sendRoom,
+              }, t.roomSend),
+            ),
+                h('textarea', {
+                  className: 'dsh-fed-ta', value: roomText, 'aria-label': t.roomHint,
+                  placeholder: t.roomHint, onChange: e => setRoomText(e.target.value),
+                }),
+            ),
+          tab === 'file' && h('div', null,
+            h('div', { className: 'dsh-fed-muted' }, t.fileHint),
+            h('div', { style: { marginTop: 6, maxHeight: 140, overflow: 'auto' } },
+              files.length === 0
+                ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 4 } }, t.fileEmpty)
+                : files.map(f =>
+                  h('div', { key: f.name, className: 'dsh-fed-msg' },
+                    h('div', { className: 'dsh-fed-msg-meta' },
+                      `${f.name} · ${Math.round((f.size || 0) / 1024)}KB · ${t.fileFrom} ${f.from || '?'}`),
+                    h('div', { style: { display: 'flex', gap: 8, marginTop: 2 } },
+                      h('a', {
+                        href: `/federation/file/download?name=${encodeURIComponent(f.name)}`,
+                        className: 'dsh-fed-muted',
+                      }, t.fileDownload),
+                      h('span', {
+                        className: 'dsh-fed-muted', role: 'button',
+                        style: { cursor: 'pointer' },
+                        onClick: () => removeFile(f.name),
+                      }, t.fileRemove),
+                    )))),
+            h('div', { style: { marginTop: 6, display: 'flex', gap: 6 } },
+              h('input', {
+                className: 'dsh-fed-input', value: filePath, 'aria-label': t.filePath,
+                placeholder: t.filePath, onChange: e => setFilePath(e.target.value),
+              }),
+              h('button', {
+                className: 'dsh-fed-btn', disabled: fileBusy || !target || !filePath.trim(),
+                onClick: sendFile,
+              }, fileBusy ? t.sending : t.fileSend),
+            ),
+            fileOut && h('div', {
+              className: 'dsh-fed-out', 'data-ok': fileOut.ok ? '1' : '0',
+            }, fileOut.ok
+              ? `${t.fileSent}: ${fileOut.name || ''}${fileOut.size ? ` (${Math.round(fileOut.size / 1024)}KB)` : ''}`
+              : `${t.fail}: ${fileOut.code || 'runtime-error'}`),
+          ),
+          tab === 'settings' && h('div', null,
+            h('div', { className: 'dsh-fed-muted' }, t.settingsHint),
+            !cfg
+              ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.off)
+              : h('div', { style: { marginTop: 8 } },
+                // 必填/可编辑字段
+                h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fPeerId),
+                  h('input', {
+                    className: 'dsh-fed-input', value: cfgDraft.peerId ?? '',
+                    'aria-label': t.fPeerId, onChange: e => setCfgField('peerId', e.target.value),
+                  })),
+                h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fName),
+                  h('input', {
+                    className: 'dsh-fed-input', value: cfgDraft.name ?? '',
+                    'aria-label': t.fName, onChange: e => setCfgField('name', e.target.value),
+                  })),
+                h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fListenPort),
+                  h('input', {
+                    className: 'dsh-fed-input', type: 'number', min: 0, max: 65535,
+                    value: cfgDraft.listenPort ?? 0,
+                    'aria-label': t.fListenPort,
+                    onChange: e => setCfgField('listenPort', Number(e.target.value)),
+                  })),
+                h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fListenHost),
+                  h('input', {
+                    className: 'dsh-fed-input', value: cfgDraft.listenHost ?? '127.0.0.1',
+                    'aria-label': t.fListenHost, onChange: e => setCfgField('listenHost', e.target.value),
+                  })),
+                h('div', { className: 'dsh-fed-selrow' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fTransport),
+                  h('select', {
+                    value: cfgDraft.transportMode ?? 'direct',
+                    'aria-label': t.fTransport,
+                    onChange: e => setCfgField('transportMode', e.target.value),
+                  }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
+                h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, `${t.fAllowedPeers}`),
+                  h('input', {
+                    className: 'dsh-fed-input',
+                    value: Array.isArray(cfgDraft.allowedPeers) ? cfgDraft.allowedPeers.join(', ') : (cfgDraft.allowedPeers ?? ''),
+                    'aria-label': t.fAllowedPeers,
+                    onChange: e => setCfgField('allowedPeers', e.target.value),
+                  })),
+                h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, `${t.fAuthToken}（${t.fSecretHint}）`),
+                  h('input', {
+                    className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
+                    value: cfgSecrets.authToken ?? '', placeholder: cfg.secrets?.authToken ? t.settingsSet : t.settingsUnset,
+                    'aria-label': t.fAuthToken, onChange: e => setCfgSecret('authToken', e.target.value),
+                  })),
+                // 会合方式选择
+                h('div', { className: 'dsh-fed-selrow' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fRendezvousBackend),
+                  h('select', {
+                    value: cfgDraft.rendezvousBackend ?? 'http',
+                    'aria-label': t.fRendezvousBackend,
+                    onChange: e => setCfgField('rendezvousBackend', e.target.value),
+                  }, ['http', 'git'].map(m => h('option', { key: m, value: m }, m)))),
+                cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, t.fRendezvousUrl),
+                  h('input', {
+                    className: 'dsh-fed-input', value: cfgDraft.rendezvousUrl ?? '',
+                    'aria-label': t.fRendezvousUrl, onChange: e => setCfgField('rendezvousUrl', e.target.value),
+                  })),
+                cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
+                  h('label', { className: 'dsh-fed-muted' }, `${t.fRendezvousToken}（${t.fSecretHint}）`),
+                  h('input', {
+                    className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
+                    value: cfgSecrets.rendezvousToken ?? '',
+                    placeholder: cfg.secrets?.rendezvousToken ? t.settingsSet : t.settingsUnset,
+                    'aria-label': t.fRendezvousToken,
+                    onChange: e => setCfgSecret('rendezvousToken', e.target.value),
+                  })),
+                cfgDraft.rendezvousBackend === 'git' && h('div', null,
+                  h('div', { className: 'dsh-fed-selrow' },
+                    h('label', { className: 'dsh-fed-muted' }, t.fGitPlatform),
+                    h('select', {
+                      value: cfgDraft.gitPlatform ?? 'gitee',
+                      'aria-label': t.fGitPlatform,
+                      onChange: e => setCfgField('gitPlatform', e.target.value),
+                    }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
+                  h('div', { className: 'dsh-fed-field' },
+                    h('label', { className: 'dsh-fed-muted' }, t.fGitOwner),
+                    h('input', {
+                      className: 'dsh-fed-input', value: cfgDraft.gitOwner ?? '',
+                      'aria-label': t.fGitOwner, onChange: e => setCfgField('gitOwner', e.target.value),
+                    })),
+                  h('div', { className: 'dsh-fed-field' },
+                    h('label', { className: 'dsh-fed-muted' }, t.fGitRepo),
+                    h('input', {
+                      className: 'dsh-fed-input', value: cfgDraft.gitRepo ?? '',
+                      'aria-label': t.fGitRepo, onChange: e => setCfgField('gitRepo', e.target.value),
+                    }))),
+                // 自动获取项：只读展示来源，不给输入框
+                h('div', { className: 'dsh-fed-h', style: { marginTop: 10 } }, t.settingsAuto),
+                h('div', { className: 'dsh-fed-auto' },
+                  `${t.fHostId}: ${cfg.auto?.hostId?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.hostId?.source ?? '—'}`),
+                h('div', { className: 'dsh-fed-auto' },
+                  `${t.fGitToken}: ${cfg.auto?.gitToken?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.gitToken?.source || '—'}`),
+                h('div', { className: 'dsh-fed-auto' },
+                  `${t.fIrohBinary}: ${cfg.auto?.irohBinary?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.irohBinary?.source ?? '—'}`),
+                h('div', { className: 'dsh-fed-auto' },
+                  `${t.fIrohTicket}: ${cfg.auto?.irohTicket?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.irohTicket?.source || '—'}`),
+                h('div', { className: 'dsh-fed-auto' },
+                  `${t.fModel}: ${cfg.auto?.model?.provider ?? '—'} / ${cfg.auto?.model?.model ?? '—'}`),
+                h('button', {
+                  className: 'dsh-fed-btn', style: { marginTop: 8 },
+                  disabled: cfgBusy || !cfg.writable, onClick: saveConfig,
+                }, cfgBusy ? t.settingsSaving : t.settingsSave),
+                cfgOut && h('div', {
+                  className: 'dsh-fed-out', 'data-ok': cfgOut.ok ? '1' : '0',
+                }, cfgOut.text),
+              )),
         )
       }
-      return FederationCard
+      return FederationPanel
     }
 
     return {
       inject: ['slots'],
       apply(ctx) {
         const locale = ctx.get('locale')
-        const FederationCard = makeCard(locale)
-        return ctx.slots.inject('conversation.composer.dock', () =>
+        const FederationPanel = makePanel(locale)
+        return ctx.slots.inject('plugins.tab', () =>
           ctx.slots.register(
-            { name: 'conversation.composer.dock', id: 'dsh-federation-status', order: 8 },
-            FederationCard,
+            {
+              name: 'plugins.tab',
+              id: 'dsh-federation',
+              order: 8,
+              label: () => pick(readLocaleId(locale)).label,
+            },
+            FederationPanel,
           ))
       },
     }

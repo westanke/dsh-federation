@@ -132,7 +132,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 | 派活历史 | `host/invoke-store.js` | JSONL 落盘/过滤/统计，出站与入站双向记录 |
 | 安全审计 | `host/audit-log.js` | 拒绝/畸形帧/取消/超时事件落盘，不记凭据 |
 | 文件传输 | `host/file-transfer.js` | file-* 帧分片/base64/sha256 校验/安全落盘/manifest |
-| 面板 | `client.js` | React 胶囊 + popover，同源 fetch |
+| 面板 | `client.js` | React 插件页独立 tab（root scope），四个分区铺开，同源 fetch |
 | 命令行 | `cli.mjs` | status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket |
 
 ## 验证状态（2026-12-20）
@@ -147,9 +147,12 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **文件传输**（`test/file-transfer.mjs`）：分片 / 校验 / 落盘 / REST 读写删 / 取消 / ACL 全部通过。
 - **设置面板**（`test/config-settings.mjs`）：配置端点白名单 / 非法值拒绝 / 密钥不回明文 / 自动来源只读展示 / configEditor 持久化 / client 只暴露必要字段全部通过。
 - **未配置死锁回归**（issue IL4GLZ）：未配置 `peerId` 时 `/federation/config` 仍返回 200 + editable 字段、保存路由明确拒绝（而非 404），表单可从零配置；config 路由独立于 daemon 就绪，早退分支不再带走配置入口。
-- **全量**：16 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / package-consistency / reconnect / reliability / rendezvous / room-store）。
+- **入口槽位回归**（`test/entry-slot.mjs`）：真正加载 client 模块定义并调用 `apply`，断言入口注入 `plugins.tab`（root scope）、注册 id `dsh-federation`、label thunk 跟随 locale；静态断言胶囊外壳/popover/会话级 `composer.dock` 已移除。杜绝「新开会话没有联邦入口」。
+- **全量**：17 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / entry-slot / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / package-consistency / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史
 
-最初版本是纯空壳（`apply()` 空），面板恒显示「运行时未接入」，用于走通「写插件→安装→渲染」链路。外观语言沿用至今：状态点照抄官方 `StateDot`（`data-state` + `currentColor` 6px 核心、`inset:20%`），胶囊尺寸对齐 `ConnectionIndicator`（28px/12px/500/18px/160ms），颜色只用 `--dsw-alias-*` 白名单 token。
+最初版本是纯空壳（`apply()` 空），面板恒显示「运行时未接入」，用于走通「写插件→安装→渲染」链路。外观语言沿用至今：状态点照抄官方 `StateDot`（`data-state` + `currentColor` 6px 核心、`inset:20%`），颜色只用 `--dsw-alias-*` 白名单 token。
+
+面板入口经历一次迁移：早期注入会话级 `conversation.composer.dock`（输入框下方胶囊 + popover），新会话声明重建时 entry 丢失；现改为 root scope 的 `plugins.tab` 独立 tab，四个分区直接铺开，不受会话切换影响。

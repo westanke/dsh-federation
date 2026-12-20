@@ -4,9 +4,9 @@
 
 ## 装好就能用
 
-1. 打开 DSH 输入框下方的「联邦网络」胶囊 →「设置」tab。
+1. 打开 DSH 插件页的「联邦网络」tab →「设置」分区。
 2. 填本机 `peerId`、监听端口，另一端填对端地址；两端 `allowedPeers` 互列。
-3. 保存后自动重载。点开胶囊即可选节点派活。
+3. 保存后自动重载。回到「联邦网络」tab 即可选节点派活。
 
 也可以手写 `cordis.patch.yml`（完整字段见[技术参考](docs/TECHNICAL.md)）：
 
@@ -19,7 +19,7 @@
     dialHost: ''        # 一端填对端地址即可
 ```
 
-`peerId` + `listenPort` 都填了才启用，否则胶囊显示「未启用」。
+`peerId` + `listenPort` 都填了才启用，否则面板显示「未启用」。
 
 ## 能干什么
 
@@ -31,7 +31,7 @@
 ## 文档
 
 - [技术参考](docs/TECHNICAL.md)——配置字段、REST 端点、架构、验证状态、跨网段细节。
-- [面板说明](docs/DETAIL.zh.md)——胶囊与 popover 长什么样。
+- [面板说明](docs/DETAIL.zh.md)——插件页 tab 面板长什么样。
 - [English](README_EN.md)
 
 ## 许可

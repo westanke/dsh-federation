@@ -4,9 +4,9 @@ Connect multiple DSH servers into one network so they can **dispatch work to eac
 
 ## Get started
 
-1. Open the "Federation Network" capsule below the DSH input → "Settings" tab.
+1. Open the "Federation Network" tab on the DSH plugins page → "Settings" section.
 2. Set your local `peerId` and listen port; set the peer address on the other side; list each other in `allowedPeers`.
-3. Save — the plugin reloads automatically. Open the capsule to pick a node and dispatch work.
+3. Save — the plugin reloads automatically. Back on the "Federation Network" tab, pick a node and dispatch work.
 
 Or write `cordis.patch.yml` directly (all fields in the [technical reference](docs/TECHNICAL.en.md)):
 
@@ -19,7 +19,7 @@ Or write `cordis.patch.yml` directly (all fields in the [technical reference](do
     dialHost: ''        # set the peer address on one side
 ```
 
-Enabled only when both `peerId` and `listenPort` are set; otherwise the capsule shows "not enabled".
+Enabled only when both `peerId` and `listenPort` are set; otherwise the panel shows "not enabled".
 
 ## What it does
 
@@ -31,7 +31,7 @@ Enabled only when both `peerId` and `listenPort` are set; otherwise the capsule 
 ## Docs
 
 - [Technical reference](docs/TECHNICAL.en.md) — config fields, REST endpoints, architecture, verification status, cross-subnet details.
-- [Panel overview](docs/DETAIL.md) — what the capsule and popover look like.
+- [Panel overview](docs/DETAIL.md) — what the plugins-page tab panel looks like.
 - [中文](README.md)
 
 ## License

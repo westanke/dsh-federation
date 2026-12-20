@@ -1,13 +1,19 @@
-![输入框下方的联邦状态栏](preview.svg)
+![插件页的联邦网络 tab](preview.svg)
 
-在对话输入框下方显示一枚紧凑胶囊：状态点 + 节点数量。点开是可交互面板——列出已连接的 DSH 节点，选中一个、输入任务、点「派活」即可让对端的 DSH agent 真正执行，结果直接显示在面板里。
+在 DSH 插件页（ Plugins ）注册一个独立的「联邦网络」tab（root scope，不随会话切换消失）：状态点 + 节点数量 + 四个分区（派活 / 房间 / 文件 / 设置）直接铺开。列出已连接的 DSH 节点，选中一个、输入任务、点「派活」即可让对端的 DSH agent 真正执行，结果直接显示在面板里。
 
-未配置联邦 daemon 时（缺少 peerId/listenPort），胶囊显示「未启用」，不展示任何虚构节点。
+未配置联邦 daemon 时（缺少 peerId/listenPort），面板显示「未启用」，不展示任何虚构节点。
 
-配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设 peerId/listenPort，allowedPeers 互列，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。关闭插件后胶囊消失，输入框其余部分不受影响。
+配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设 peerId/listenPort，allowedPeers 互列，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。关闭插件后该 tab 消失，其余页面不受影响。
+
+> **为什么是插件页 tab 而不是输入框下方胶囊**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。插件页 tab 是 root scope，应用生命周期内只声明一次，不受会话切换影响。详见 `调查报告/` 下相关记录。
 
 选择 `transportMode: iroh` 时，serve 端在 `/federation/iroh-ticket` 发布 ticket，dial 端填入该 ticket 即通过 iroh 隧道互联；面板状态点同样反映 peer 在线情况，链路类型可在面板读取。
 
 如果两台主机都在 NAT 后、彼此不可达，可再配一套会合服务：两端填相同的会合地址/房间码/密钥，serve 端自动登记 ticket，dial 端自动发现，无需手工复制 ticket。
 
-面板现在有「派活 / 房间」两个标签：派活把任务交给对端 agent；房间给所有节点广播一条消息（可指定单个目标），消息在面板内按节点分组显示。派活带端到端超时（默认 90s，可用 `timeoutMs` 调整），对端卡住或崩溃会收敛为失败，不会永远停在「执行中…」。
+面板现在有「派活 / 房间 / 文件 / 设置」四个分区：派活把任务交给对端 agent；房间给所有节点广播一条消息（可指定单个目标），消息在面板内按节点分组显示；文件跨主机收发；设置只列必须手填的字段，能自动获取的只读展示。派活带端到端超时（默认 90s，可用 `timeoutMs` 调整），对端卡住或崩溃会收敛为失败，不会永远停在「执行中…」。
+
+### 会话级槽位新会话丢 entry
+
+界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab），应用生命周期内只声明一次，不受会话切换影响。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言注入目标、注册 id 与 label thunk。

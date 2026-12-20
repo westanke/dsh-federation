@@ -132,7 +132,7 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 | history | `host/invoke-store.js` | JSONL persistence/filter/stats, both directions |
 | audit | `host/audit-log.js` | reject/malformed/cancel/timeout events persisted, no credentials |
 | file transfer | `host/file-transfer.js` | file-* frames chunk/base64/SHA-256/safe commit/manifest |
-| panel | `client.js` | React capsule + popover, same-origin fetch |
+| panel | `client.js` | React standalone plugins-page tab (root scope), four sections laid out, same-origin fetch |
 | CLI | `cli.mjs` | status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket |
 
 ## Verification status (2026-12-20)
@@ -147,9 +147,12 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **File transfer** (`test/file-transfer.mjs`): chunking / checksum / commit / REST CRUD / cancel / ACL all pass.
 - **Panel settings** (`test/config-settings.mjs`): config endpoint whitelist / invalid-value rejection / secrets not echoed / auto-source read-only display / configEditor persistence / client exposes only required fields — all pass.
 - **Unconfigured deadlock regression** (issue IL4GLZ): with no `peerId` configured, `/federation/config` still returns 200 + editable fields and the save route explicitly refuses (instead of 404), so the form is reachable from zero; config routes are independent of daemon readiness and the early-return branch no longer removes the config entry point.
-- **Full suite**: 16 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, package-consistency, reconnect, reliability, rendezvous, room-store).
+- **Entry-slot regression** (`test/entry-slot.mjs`): truly loads the client module definition and calls `apply`, asserting the entry is injected into `plugins.tab` (root scope), registration id `dsh-federation`, and a locale-following label thunk; static assertions confirm the capsule shell / popover / session-scoped `composer.dock` are gone. Prevents "new sessions have no federation entry".
+- **Full suite**: 17 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, entry-slot, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, package-consistency, reconnect, reliability, rendezvous, room-store).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History
 
-The first version was an empty shell (`apply()` no-op), panel permanently showing "runtime not wired", used to prove the "write plugin → install → render" chain. Its visual language survives: status dot copied from the official `StateDot` (`data-state` + `currentColor` 6px core, `inset:20%`), capsule metrics aligned with `ConnectionIndicator` (28px/12px/500/18px/160ms), colors restricted to the `--dsw-alias-*` whitelist tokens.
+The first version was an empty shell (`apply()` no-op), panel permanently showing "runtime not wired", used to prove the "write plugin → install → render" chain. Its visual language survives: status dot copied from the official `StateDot` (`data-state` + `currentColor` 6px core, `inset:20%`), colors restricted to the `--dsw-alias-*` whitelist tokens.
+
+The panel entry has since migrated: it used to inject into the session-scoped `conversation.composer.dock` (capsule + popover below the input), whose declaration rebuild on a new session dropped the plugin's entry; it now registers a standalone `plugins.tab` tab at root scope with four sections laid out directly, unaffected by session switches.
