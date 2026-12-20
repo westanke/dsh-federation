@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.3 (2026-12-20)
+
+Patch release: 联邦面板入口改为插件页 root scope 独立 tab（修复新会话丢入口），并修复未配置时设置面板无法从零启用的死锁。
+
 - 修复 issue IL4GSG：联邦面板入口从会话级 `conversation.composer.dock`（输入框下方胶囊 + popover）改为 root scope 的插件页独立 tab（`plugins.tab`），彻底解决「新开会话看不到联邦入口」——会话级槽位声明重建时 entry 会丢失，root scope tab 不受会话切换影响。胶囊外壳与 popover 移除，派活/房间/文件/设置四分区直接铺开；label 用 thunk 跟随 locale。新增 `test/entry-slot.mjs`（真加载 client 模块 + apply，断言注入目标/元数据/label thunk），全量 17 套 e2e 全绿。
 - 修复 issue IL4GLZ：设置面板死锁——未配置 `peerId` 时 `apply` 早退导致 `/federation/config` 与 `/federation/config/save` 路由不注册，面板无表单、无法从零启用。将两个路由连同依赖的 `runtimeModel` / `allowedPeers` 上移为独立 effect，不再依赖 daemon 就绪；`test/config-settings.mjs` 增加「未配置时 config 路由仍返回 200 且保存路由明确拒绝」回归。
 
