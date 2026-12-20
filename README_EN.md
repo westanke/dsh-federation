@@ -17,7 +17,10 @@ Federation plugin for DSH: **connect multiple DSH servers into one network so th
 
 ## Configuration
 
-Override the `federation-panel` `config` in DSH's `cordis.patch.yml`:
+Two ways to configure, both reload the plugin (daemon rebuilds with the new config, no kernel restart):
+
+1. **Panel settings (recommended)**: open the "Federation Network" capsule below the input box → "Settings" tab. Only the fields that must be filled by hand are listed (peer ID / port / bind host / transport mode / whitelist / shared secret / rendezvous mode). Auto-derivable items — `hostId`, `gitToken`, `irohBinary`, `irohTicket`, default model — are shown read-only with their source, not in the form; secret inputs are password fields and only report "set or not" (no plaintext). Saving writes back to the profile patch via DSH's `configEditor`.
+2. **Manual patch**: override the `federation-panel` `config` in DSH's `cordis.patch.yml`:
 
 ```yaml
 - id: federation-panel
@@ -125,6 +128,8 @@ All endpoints are same-origin under `/federation/`.
 | POST | `/federation/invoke/batch` | `{targets:[…], capability, params}` concurrent dispatch, independently settled |
 | GET | `/federation/invoke/history?limit=&direction=&target=&status=` | history (newest first) + stats; memory-only when `invokeStoreDir` is empty |
 | GET | `/federation/health` | transport/peer/rendezvous/task/room status + uptime + history stats |
+| GET | `/federation/config` | settings-panel read: editable fields + whether secrets are set (no plaintext) + auto-derived item sources |
+| POST | `/federation/config/save` | settings-panel write: whitelist validation then configEditor write-back; unknown fields/invalid values rejected, no editor → explicit refusal |
 
 - **Cancel semantics**: the initiator's pending resolves immediately to `{ok:false, code:'cancelled'}` and sends an `invoke-cancel` frame; the remote daemon uses `AbortController` to abort the executor (which returns `cancelled` and tries to stop the underlying agent); no chunks are sent after cancellation. A repeated cancel returns 404.
 - **Stream semantics**: `start` carries the real `callId` for cancel; each `chunk` is `text`; `done` carries `{ok, code?, text, callId}`; on cancel, `done.code='cancelled'`.
@@ -214,8 +219,9 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Hardening** (`test/hardening.mjs`): audit / ACL / offline queue / diagnostics / CLI all pass.
 - **Context & model** (`test/context.mjs`): session resume / history injection / runtime default change / one-shot override / diagnostics all pass.
 - **File transfer** (`test/file-transfer.mjs`): chunking / checksum / commit / REST CRUD / cancel / ACL all pass.
-- **All 13 e2e suites pass with EXIT=0** (context, e2e, encryption, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, reconnect, reliability, rendezvous, room-store).
-- **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, panel rendering and dispatch clicks were not verified in a real browser. Reported as-is, not faked with mocks.
+- **Panel settings** (`test/config-settings.mjs`): config endpoint whitelist / invalid-value rejection / secrets not echoed / auto-source read-only display / configEditor persistence / client exposes only required fields — all pass.
+- **All 16 e2e suites pass with EXIT=0** (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, package-consistency, reconnect, reliability, rendezvous, room-store).
+- **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History (v0.2.0 skeleton)
 

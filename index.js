@@ -22,6 +22,7 @@ import { InvokeStore } from './host/invoke-store.js'
 import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor } from './host/executor.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
+import { resolveIrohBinary } from './host/iroh-tunnel.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -52,6 +53,32 @@ const readBody = req => new Promise((resolve, reject) => {
   })
   req.on('error', reject)
 })
+
+/**
+ * 设置面板可编辑字段白名单（issue IL4GDC）：只收「必须用户拍板」的少量项。
+ * 能自动获取的（hostId 硬件派生 / gitToken 走环境变量 / irohBinary 走 PATH /
+ * irohTicket 与会合 ticket / 对端地址 dialHost:dialPort / 模型走宿主默认）一律不进表单，
+ * 也就不会被写回 patch —— 避免把「会自动获取的值」固化成过期配置。
+ * 每个校验器返回 true/false；未知字段在 POST 里直接拒绝。
+ */
+const EDITABLE_CONFIG = {
+  peerId: v => typeof v === 'string' && v.length <= 128,
+  name: v => typeof v === 'string' && v.length <= 64,
+  listenHost: v => v === '127.0.0.1' || v === '0.0.0.0',
+  listenPort: v => Number.isInteger(v) && v >= 0 && v <= 65535,
+  transportMode: v => ['direct', 'iroh', 'mesh'].includes(v),
+  authToken: v => typeof v === 'string' && v.length <= 256,
+  allowedPeers: v => Array.isArray(v) && v.length <= 64
+    && v.every(x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(x)),
+  rendezvousBackend: v => ['http', 'git'].includes(v),
+  rendezvousUrl: v => typeof v === 'string' && v.length <= 512,
+  rendezvousNetwork: v => typeof v === 'string' && v.length <= 128,
+  rendezvousToken: v => typeof v === 'string' && v.length <= 256,
+  gitPlatform: v => ['gitee', 'github', 'atomgit'].includes(v),
+  gitOwner: v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v),
+  gitRepo: v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v),
+}
+const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken']
 
 export function apply(ctx, config = {}) {
   const startedAtMs = Date.now()
@@ -581,6 +608,82 @@ export function apply(ctx, config = {}) {
       },
     })
 
+    // 设置面板读：返回可编辑字段的当前值（密钥只回布尔 configured，绝不回明文），
+    // 以及自动获取项的来源说明 —— 面板据此显示「已自动获取，无需手填」。
+    const offConfigGet = ctx.webServer.register({
+      kind: 'exact', path: '/federation/config',
+      handler: (_req, res) => {
+        const editable = {
+          peerId, name, listenPort, listenHost, transportMode: mode,
+          allowedPeers,
+          rendezvousBackend, rendezvousUrl, rendezvousNetwork,
+          gitPlatform, gitOwner, gitRepo,
+        }
+        const secrets = {
+          authToken: !!authToken,
+          rendezvousToken: !!rendezvousToken,
+        }
+        const auto = {
+          hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
+          gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source },
+          irohBinary: { value: resolveIrohBinary(irohBinary), source: irohBinary ? 'config' : 'auto' },
+          irohTicket: { configured: !!irohTicket, source: irohTicket ? 'config' : (dialCanDiscover ? 'rendezvous' : '') },
+          model: { provider: runtimeModel.provider || '宿主默认', model: runtimeModel.model || '宿主默认' },
+        }
+        json(res, 200, {
+          available: true,
+          writable: !!ctx.get?.('configEditor'),
+          editable, secrets, auto,
+          fields: Object.fromEntries(Object.keys(EDITABLE_CONFIG).map(k => [k, {
+            type: SECRET_CONFIG_KEYS.includes(k) ? 'secret' : (Array.isArray(editable[k]) ? 'list' : typeof editable[k]),
+          }])),
+          note: '密钥只回是否已设置，不回明文；留空表示维持原值。自动获取项无需手填。',
+        })
+      },
+    })
+
+    // 设置面板写：白名单字段 + 逐项校验，经 configEditor 写回 profile patch。
+    // 普通字段改动会让 Loader 重启插件 → daemon 用新配置重建（无需重启内核）。
+    // 无 configEditor（如独立测试环境）时明确拒绝，不谎称已保存。
+    const offConfigPost = ctx.webServer.register({
+      kind: 'exact', path: '/federation/config/save',
+      handler: async (req, res) => {
+        let body
+        try { body = await readBody(req) }
+        catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          json(res, 400, { ok: false, code: 'invalid-params' }); return
+        }
+        // 未知字段一律拒绝，防止把自动获取项或任意结构写进 patch。
+        const keys = Object.keys(body)
+        if (!keys.length || keys.some(k => !Object.hasOwn(EDITABLE_CONFIG, k))) {
+          json(res, 400, { ok: false, code: 'invalid-params' }); return
+        }
+        for (const k of keys) {
+          // 密钥留空 = 维持原值，不写回；其它字段逐项校验。
+          if (SECRET_CONFIG_KEYS.includes(k) && body[k] === '') continue
+          if (!EDITABLE_CONFIG[k](body[k])) {
+            json(res, 400, { ok: false, code: 'invalid-params', field: k }); return
+          }
+        }
+        const editor = ctx.get?.('configEditor')
+        if (!editor?.edit) {
+          json(res, 200, { ok: false, code: 'config-editor-unavailable' }); return
+        }
+        try {
+          const updates = Object.fromEntries(
+            keys.filter(k => !(SECRET_CONFIG_KEYS.includes(k) && body[k] === ''))
+              .map(k => [k, body[k]]))
+          // 基于 current 合并（而非 apply 收到的 config），保留 patch 里其它层/其它字段，
+          // 并交给 configEditor 做校验、序列化与失败回滚。
+          await editor.edit(ctx.fiber?.entry, current => ({ ...current, ...updates }))
+          json(res, 200, { ok: true, restarting: true })
+        } catch {
+          json(res, 200, { ok: false, code: 'config-save-failed' })
+        }
+      },
+    })
+
     // 安全审计：只记事实（拒绝的 hello / 畸形帧 / 派活拒绝 / 取消 / 超时）。
     const offAudit = ctx.webServer.register({
       kind: 'exact', path: '/federation/audit',
@@ -750,6 +853,7 @@ export function apply(ctx, config = {}) {
 
     return () => {
       offPeers(); offInvoke(); offCancel(); offHistory(); offBatch(); offStream(); offHealth()
+      offConfigGet(); offConfigPost()
       offAudit(); offDiagnostics(); offModel()
       offFileSend(); offFileList(); offFileDownload(); offFileCancel(); offFileRemove()
       offIroh(); offRoom(); offRoomSend(); offRoomMessages(); offRoomRooms()

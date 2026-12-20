@@ -17,7 +17,10 @@
 
 ## 配置
 
-在 DSH 的 `cordis.patch.yml` 里 override `federation-panel` 的 `config`：
+有两种方式，改完都会让插件重载（daemon 用新配置重建，无需重启内核）：
+
+1. **面板设置（推荐）**：点开输入框下方的「联邦网络」胶囊 → 「设置」标签。只列出必须手填的项（节点 ID / 端口 / 绑定地址 / 传输模式 / 白名单 / 共享密钥 / 会合方式）。`hostId`、`gitToken`、`irohBinary`、`irohTicket`、默认模型这些能自动获取的项以只读方式展示来源，不进表单；密钥输入框是密码框、只回「是否已设置」不回明文，留空表示维持原值。保存经 DSH 的 `configEditor` 写回 profile patch。
+2. **手写 patch**：在 DSH 的 `cordis.patch.yml` 里 override `federation-panel` 的 `config`：
 
 ```yaml
 - id: federation-panel
@@ -133,6 +136,8 @@ node host/rendezvous-server.js --port 44000 --networks '{"team-a":"同一个密�
 | POST | `/federation/invoke/batch` | `{targets:[…], capability, params}` 多节点并发派活，各自独立结算 |
 | GET | `/federation/invoke/history?limit=&direction=&target=&status=` | 历史记录（最新在前）+ 统计；`invokeStoreDir` 留空时仅内存 |
 | GET | `/federation/health` | 传输/peer/会合/任务/房间状态 + 运行时长 + 历史统计 |
+| GET | `/federation/config` | 设置面板读：可编辑字段当前值 + 密钥是否已设置（不回明文）+ 自动获取项来源 |
+| POST | `/federation/config/save` | 设置面板写：白名单字段校验后经 configEditor 写回 patch；未知字段/非法值拒绝，无编辑器时明确拒绝 |
 
 - **取消语义**：发起方本地 pending 立即 resolve 成 `{ok:false, code:'cancelled'}`，同时发 `invoke-cancel` 帧；对端 daemon 用 `AbortController` 中止执行器（执行器支持 `signal`，会尽快返回 `cancelled` 并尝试中止底层 agent），取消后不再回传 chunk。重复取消返回 404。
 - **流式语义**：`start` 事件给出真实 `callId`，面板据此调 cancel；每个 `chunk` 是 `text`，`done` 带 `{ok, code?, text, callId}`。取消时 `done.code='cancelled'`。
@@ -222,7 +227,8 @@ node host/rendezvous-server.js --port 44000 --networks '{"team-a":"同一个密�
 - **健壮性**（`test/hardening.mjs`）：审计 / ACL / 离线队列 / 诊断 / CLI 全部通过；11 套 e2e 全绿且干净退出（EXIT=0）。
 - **上下文与模型**（`test/context.mjs`）：会话续接 / 历史注入 / 运行时改默认 / 单次覆盖 / 诊断显示全部通过。
 - **文件传输**（`test/file-transfer.mjs`）：分片 / 校验 / 落盘 / REST 读写删 / 取消 / ACL 全部通过。
-- **未验证**：REST 的宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板渲染/派活点击；如实标注，不用 mock 伪造。
+- **设置面板**（`test/config-settings.mjs`）：配置端点白名单 / 非法值拒绝 / 密钥不回明文 / 自动来源只读展示 / configEditor 持久化 / client 只暴露必要字段，全部通过。
+- **未验证**：REST 的宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史（v0.2.0 骨架）
 
