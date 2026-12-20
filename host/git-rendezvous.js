@@ -87,6 +87,7 @@ export class GitRendezvousClient {
     this.platform = PLATFORMS[options.platform] ? options.platform : 'gitee'
     this.p = PLATFORMS[this.platform]
     this.owner = String(options.owner ?? '')
+    this.ownerSource = this.owner ? 'config' : ''
     this.repo = String(options.repo ?? 'federation-RENDEZVOUS')
     this.branch = String(options.branch ?? 'master')
     this.token = String(options.token ?? '')
@@ -110,10 +111,32 @@ export class GitRendezvousClient {
     this.lastTicket = ''
     this.lastWriteAt = 0
     this.repoReady = false
+    // owner 可由令牌反查：同步构造里启动一次，异步入口统一 await；显式 owner 时跳过反查（兼容测试/旧配置）。
+    this.ownerResolve = this.owner ? Promise.resolve(true) : this.#fetchOwner()
   }
 
-  get configured() { return !!(this.owner && this.repo && this.token) }
+  get configured() { return !!(this.repo && this.token) }
   get filePath() { return `${this.dir}/${this.hostId}.json` }
+
+  /** 从令牌反查仓库所有者（平台 /user 端点返回 login）；失败只记状态，不回显令牌。 */
+  async #fetchOwner() {
+    if (!this.token) return false
+    const url = this.p.tokenStyle === 'param'
+      ? `${this.p.apiBase}/user?access_token=${encodeURIComponent(this.token)}`
+      : `${this.p.apiBase}/user`
+    try {
+      const info = await this.request(url)
+      const login = typeof info?.login === 'string' ? info.login.trim() : ''
+      if (!login) { this.logger('git-rendezvous 令牌反查 owner 未返回 login'); return false }
+      this.owner = login
+      this.ownerSource = 'token'
+      this.logger(`git-rendezvous owner 从令牌反查为 ${login}（${this.platform}）`)
+      return true
+    } catch (err) {
+      this.logger(`git-rendezvous 令牌反查 owner 失败: ${err.status ?? 'request-failed'}`)
+      return false
+    }
+  }
 
   /** 构造带 token 的 URL（param 平台把 token 放进 query）。 */
   url(path, query = {}) {
@@ -149,6 +172,7 @@ export class GitRendezvousClient {
   /** 自动建私仓：仓库不存在则创建 private=true；已存在则复用。 */
   async ensureRepo() {
     if (!this.configured || !this.autoCreate) return false
+    if (!(await this.ownerResolve)) return false
     const checkUrl = `${this.p.apiBase}/repos/${this.owner}/${this.repo}`
     const u = this.p.tokenStyle === 'param'
       ? `${checkUrl}?access_token=${encodeURIComponent(this.token)}`
@@ -174,6 +198,7 @@ export class GitRendezvousClient {
   /** 写文件（创建或更新）。ticket 未变且未到心跳则跳过。 */
   async announce(peerId, name, ticket, capabilities = ['agent'], force = false) {
     if (!this.configured || !ticket) return false
+    if (!(await this.ownerResolve)) return false
     if (!this.repoReady) await this.ensureRepo()
     const now = Date.now()
     if (!force && ticket === this.lastTicket && now - this.lastWriteAt < this.heartbeatMs) return false
@@ -210,6 +235,7 @@ export class GitRendezvousClient {
   /** 删除自己的文件（插件卸载时）。 */
   async withdraw() {
     if (!this.configured || !this.repoReady) return false
+    if (!(await this.ownerResolve)) return false
     let sha
     try {
       const existing = await this.request(this.url(this.filePath, { ref: this.branch }))
@@ -228,6 +254,7 @@ export class GitRendezvousClient {
   /** 列出目录里的 ticket 文件，过滤自己与过期项。 */
   async listPeers(exclude = '') {
     if (!this.configured) return []
+    if (!(await this.ownerResolve)) return []
     if (!this.repoReady) {
       try { await this.ensureRepo() } catch { return [] }
     }

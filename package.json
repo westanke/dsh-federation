@@ -41,7 +41,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.3"
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
   },
   "scripts": {
     "test": "for t in test/*.mjs; do node \"$t\" || exit 1; done"

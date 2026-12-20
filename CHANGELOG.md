@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Patch release（待发布）：设置面板简化、恢复状态胶囊、`engines.dsh` 兼容 0.3.0 全系列。
+
+- 修复 issue IL4H07：去掉手填「Git 所有者」字段，owner 由 `GitRendezvousClient` 从令牌调平台 `/user` 端点反查（param 平台 query、header 平台 Bearer）；失败只记状态、不回显令牌。Git 仓库名固定 `federation-RENDEZVOUS`，面板只读展示、不可修改。各可设置项增加用途说明小字与默认值 placeholder（中英双语）。
+- 恢复状态胶囊：在 root scope 的 `shell.overlay` 注册一个只显示状态点 + 节点数的胶囊（任何会话都不丢 entry），保留 `plugins.tab` 完整面板作为入口；会话级 `conversation.composer.dock` 不再使用。
+- `engines.dsh` 由 `^0.3.0-rc.3` 放宽为 `>=0.3.0-rc.1 <0.4.0`，兼容 DSH 0.3.0-rc.1 起全部 0.3.x（截图反馈 0.3.0-rc.2 安装被拒）。
+
 ## 0.0.3 (2026-12-20)
 
 Patch release: 联邦面板入口改为插件页 root scope 独立 tab（修复新会话丢入口），并修复未配置时设置面板无法从零启用的死锁。

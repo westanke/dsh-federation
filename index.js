@@ -75,8 +75,6 @@ const EDITABLE_CONFIG = {
   rendezvousNetwork: v => typeof v === 'string' && v.length <= 128,
   rendezvousToken: v => typeof v === 'string' && v.length <= 256,
   gitPlatform: v => ['gitee', 'github', 'atomgit'].includes(v),
-  gitOwner: v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v),
-  gitRepo: v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v),
 }
 const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken']
 
@@ -106,8 +104,9 @@ export function apply(ctx, config = {}) {
   const rendezvousBackend = config.rendezvousBackend === 'git' ? 'git' : 'http'
   const gitPlatform = config.gitPlatform === 'github' ? 'github'
     : config.gitPlatform === 'atomgit' ? 'atomgit' : 'gitee'
-  const gitOwner = typeof config.gitOwner === 'string' ? config.gitOwner.trim() : ''
-  const gitRepo = typeof config.gitRepo === 'string' && config.gitRepo.trim() ? config.gitRepo.trim() : 'federation-RENDEZVOUS'
+  // gitOwner 不再手填：由 GitRendezvousClient 从令牌反查（/user 端点返回 login）。
+  // gitRepo 固定为 federation-RENDEZVOUS，不可通过面板或配置修改。
+  const gitRepo = 'federation-RENDEZVOUS'
   const gitBranch = typeof config.gitBranch === 'string' && config.gitBranch.trim() ? config.gitBranch.trim() : 'master'
   const gitDir = typeof config.gitDir === 'string' && config.gitDir.trim() ? config.gitDir.trim() : 'tickets'
   const gitTokenFile = typeof config.gitTokenFile === 'string' ? config.gitTokenFile.trim() : ''
@@ -131,7 +130,7 @@ export function apply(ctx, config = {}) {
     logger: msg => ctx.logger?.info?.(msg),
   })
   const gitRv = new GitRendezvousClient({
-    platform: gitPlatform, owner: gitOwner, repo: gitRepo, branch: gitBranch, dir: gitDir,
+    platform: gitPlatform, repo: gitRepo, branch: gitBranch, dir: gitDir,
     token: gitTokenLoaded.token, hostId: config.hostId,
     pollMs: gitPollMs, heartbeatMs: gitHeartbeatMs, ttlMs: gitTtlMs, timeoutMs: gitWaitMs,
     logger: msg => ctx.logger?.info?.(msg),
@@ -168,7 +167,7 @@ export function apply(ctx, config = {}) {
           peerId, name, listenPort, listenHost, transportMode: mode,
           allowedPeers,
           rendezvousBackend, rendezvousUrl, rendezvousNetwork,
-          gitPlatform, gitOwner, gitRepo,
+          gitPlatform,
         }
         const secrets = {
           authToken: !!authToken,
@@ -177,6 +176,8 @@ export function apply(ctx, config = {}) {
         const auto = {
           hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
           gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source },
+          gitOwner: { value: gitRv.owner || '', source: gitRv.ownerSource },
+          gitRepo: { value: gitRepo, source: 'fixed' },
           irohBinary: { value: resolveIrohBinary(irohBinary), source: irohBinary ? 'config' : 'auto' },
           irohTicket: { configured: !!irohTicket, source: irohTicket ? 'config' : (dialCanDiscover ? 'rendezvous' : '') },
           model: { provider: runtimeModel.provider || '宿主默认', model: runtimeModel.model || '宿主默认' },
@@ -495,7 +496,7 @@ export function apply(ctx, config = {}) {
                 enabled: discovery.configured,
                 backend: rendezvousBackend,
                 ...(rendezvousBackend === 'git'
-                  ? { owner: gitOwner, repo: gitRepo, hostId: gitRv.hostId, hostIdSource: gitRv.hostIdSource }
+                  ? { owner: gitRv.owner || '', repo: gitRepo, hostId: gitRv.hostId, hostIdSource: gitRv.hostIdSource }
                   : { network: rendezvousNetwork }),
               },
             } : {}),
@@ -672,7 +673,7 @@ export function apply(ctx, config = {}) {
             rendezvous: {
               enabled: discovery.configured, backend: rendezvousBackend,
               ...(rendezvousBackend === 'git'
-                ? { owner: gitOwner, repo: gitRepo, hostId: gitRv.hostId }
+                ? { owner: gitRv.owner || '', repo: gitRepo, hostId: gitRv.hostId }
                 : { network: rendezvousNetwork }),
             },
           } : {}),

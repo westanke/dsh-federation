@@ -6,7 +6,7 @@
 
 配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设 peerId/listenPort，allowedPeers 互列，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。关闭插件后该 tab 消失，其余页面不受影响。
 
-> **为什么是插件页 tab 而不是输入框下方胶囊**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。插件页 tab 是 root scope，应用生命周期内只声明一次，不受会话切换影响。详见 `调查报告/` 下相关记录。
+> **为什么入口是插件页 tab、状态胶囊在浮层**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在完整面板放 root scope 的 `plugins.tab`（插件页独立 tab），状态胶囊放同样 root scope 的 `shell.overlay` 浮层（只显示状态点 + 节点数，让人一眼看到是否在线），两者应用生命周期内只声明一次，不受会话切换影响。详见 `调查报告/` 下相关记录。
 
 选择 `transportMode: iroh` 时，serve 端在 `/federation/iroh-ticket` 发布 ticket，dial 端填入该 ticket 即通过 iroh 隧道互联；面板状态点同样反映 peer 在线情况，链路类型可在面板读取。
 
@@ -16,4 +16,4 @@
 
 ### 会话级槽位新会话丢 entry
 
-界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab），应用生命周期内只声明一次，不受会话切换影响。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言注入目标、注册 id 与 label thunk。
+界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab）+ `shell.overlay`（状态胶囊浮层），应用生命周期内只声明一次，不受会话切换影响。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言同时注入两个 root scope 槽位、注册 id 与 label thunk。

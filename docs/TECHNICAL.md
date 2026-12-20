@@ -104,7 +104,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 
 两台 NAT 后主机互相知道分两层：**主机身份**由 hello 握手互报 `peerId/name/capabilities`，不依赖 IP；**ticket** 由 serve 端产生，经双方可达的会合机转交——会合机跑 `node host/rendezvous-server.js --port 44000 --networks '{"team-a":"同一个密钥"}'`，两端配相同的 `rendezvousUrl/rendezvousNetwork/rendezvousToken`，serve 端自动 announce、dial 端自动长轮询发现。`network` 是房间码、`token` 是密钥，二者一致才能看到彼此 ticket；生产环境给会合服务套 HTTPS 反代。
 
-私有 Git 仓库当会合点（无需常驻服务）：设 `rendezvousBackend: git`、`gitPlatform`（gitee 默认 / atomgit / github）、`gitOwner`、`gitRepo`（默认 `federation-RENDEZVOUS`）。私仓不存在时自动创建。每台主机在 `tickets/<hostId>.json` 固定命名写自己的 ticket，`hostId` 留空时按硬件派生（`/etc/machine-id` → DMI UUID → MAC+hostname，SHA-256 前 12 位）。限流：dial 每 30s±20% 抖动、serve 心跳 120s（TTL 300s）、失败退避 30→60→120→300s、读 `X-RateLimit-Remaining` 与 `Retry-After`；两主机约 135 次/小时。
+私有 Git 仓库当会合点（无需常驻服务）：设 `rendezvousBackend: git`、`gitPlatform`（gitee 默认 / atomgit / github）。`gitOwner` 不再手填——由 `GitRendezvousClient` 从令牌调平台 `/user` 端点反查 login（Gitee/AtomGit 用 query `access_token`，GitHub 用 Bearer）；`gitRepo` 固定 `federation-RENDEZVOUS`、不可修改。私仓不存在时自动创建。每台主机在 `tickets/<hostId>.json` 固定命名写自己的 ticket，`hostId` 留空时按硬件派生（`/etc/machine-id` → DMI UUID → MAC+hostname，SHA-256 前 12 位）。限流：dial 每 30s±20% 抖动、serve 心跳 120s（TTL 300s）、失败退避 30→60→120→300s、读 `X-RateLimit-Remaining` 与 `Retry-After`；两主机约 135 次/小时。
 
 ## 可靠性 / mesh / 加密
 
@@ -147,12 +147,14 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **文件传输**（`test/file-transfer.mjs`）：分片 / 校验 / 落盘 / REST 读写删 / 取消 / ACL 全部通过。
 - **设置面板**（`test/config-settings.mjs`）：配置端点白名单 / 非法值拒绝 / 密钥不回明文 / 自动来源只读展示 / configEditor 持久化 / client 只暴露必要字段全部通过。
 - **未配置死锁回归**（issue IL4GLZ）：未配置 `peerId` 时 `/federation/config` 仍返回 200 + editable 字段、保存路由明确拒绝（而非 404），表单可从零配置；config 路由独立于 daemon 就绪，早退分支不再带走配置入口。
-- **入口槽位回归**（`test/entry-slot.mjs`）：真正加载 client 模块定义并调用 `apply`，断言入口注入 `plugins.tab`（root scope）、注册 id `dsh-federation`、label thunk 跟随 locale；静态断言胶囊外壳/popover/会话级 `composer.dock` 已移除。杜绝「新开会话没有联邦入口」。
-- **全量**：17 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / entry-slot / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / package-consistency / reconnect / reliability / rendezvous / room-store）。
+- **入口槽位回归**（`test/entry-slot.mjs`）：真正加载 client 模块定义并调用 `apply`，断言同时注入 `plugins.tab` 完整面板（root scope、id `dsh-federation`）与 `shell.overlay` 状态胶囊（id `dsh-federation-status`）、label thunk 跟随 locale；静态断言旧胶囊外壳/popover/会话级 `composer.dock` 已移除。杜绝「新开会话没有联邦入口/看不到状态」。
+- **owner 令牌反查**（`test/owner-from-token.mjs`）：mock fetch 断言 Gitee param / GitHub Bearer 两种反查、反查失败短路不回显令牌、显式 owner 跳过请求。`configured` 只看 token+repo，不依赖反查结果。
+- **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
+- **全量**：18 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / entry-slot / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / owner-from-token / package-consistency / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史
 
 最初版本是纯空壳（`apply()` 空），面板恒显示「运行时未接入」，用于走通「写插件→安装→渲染」链路。外观语言沿用至今：状态点照抄官方 `StateDot`（`data-state` + `currentColor` 6px 核心、`inset:20%`），颜色只用 `--dsw-alias-*` 白名单 token。
 
-面板入口经历一次迁移：早期注入会话级 `conversation.composer.dock`（输入框下方胶囊 + popover），新会话声明重建时 entry 丢失；现改为 root scope 的 `plugins.tab` 独立 tab，四个分区直接铺开，不受会话切换影响。
+面板入口经历一次迁移：早期注入会话级 `conversation.composer.dock`（输入框下方胶囊 + popover），新会话声明重建时 entry 丢失；现改为 root scope 的 `plugins.tab` 独立 tab，四个分区直接铺开，不受会话切换影响。随后应「胶囊显示要有、最起码知道状态」的反馈，在同样 root scope 的 `shell.overlay` 浮层补回一个只显示状态点 + 节点数的胶囊（`dsh-federation-status`），与完整面板并存；两者都不随会话切换丢失。

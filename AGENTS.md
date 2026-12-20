@@ -30,7 +30,7 @@
 - **自包含的含义**：直接走 Cordis 宿主服务（`ctx.agentLoop` / `ctx.webServer` / `ctx.effect`），**不依赖 `dsh-remote-bridge` 的任何设施**——这是本插件能独立加载的关键。
 - **组成**：联邦 daemon（TCP + iroh/mesh/Git ticket 发现）、真实 agent 执行器、Web 面板、CLI、安全审计、跨主机文件传输。
 - **不做什么**：不跑内核、不做移动端 UI、不替代 `dsh-remote-bridge`；WebUI 面板是桌面端设置入口，不与 `dsh-web-mobile` 竞争。
-- **版本口径**：插件从 `0.0.1` 起发布；`engines.dsh` 是内核版本要求，与插件版本无关（当前 `^0.3.0-rc.3`）。
+- **版本口径**：插件从 `0.0.1` 起发布；`engines.dsh` 是内核版本要求，与插件版本无关（当前 `>=0.3.0-rc.1 <0.4.0`，从 0.3.0-rc.1 起兼容，覆盖 0.3.x 正式版）。
 
 ### 1.1 两个协议面：帧优先，REST 只减不增
 

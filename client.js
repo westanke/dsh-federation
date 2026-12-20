@@ -38,6 +38,24 @@ window.__ModuleLoader__.load({
         fGitPlatform: 'Git platform', fGitOwner: 'Git owner', fGitRepo: 'Git repo',
         fHostId: 'Host ID', fGitToken: 'Git token', fIrohBinary: 'iroh binary', fIrohTicket: 'iroh ticket',
         fModel: 'Default model', fName: 'Display name', fSecretHint: 'leave blank to keep current',
+        // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
+        hPeerId: 'Unique ID of this node in the federation (must differ from peers).',
+        hName: 'Display name shown to peer nodes.', dName: 'DSH',
+        hListenPort: 'Local TCP port for federation daemon. 0 = auto-pick.', dListenPort: '0',
+        hListenHost: 'Bind address. 127.0.0.1 = local only; 0.0.0.0 = all interfaces.',
+        hTransport: 'Transport mode: direct (TCP), iroh (P2P tunnel), mesh (full mesh).',
+        hAllowedPeers: 'Comma-separated node IDs allowed to dispatch tasks; empty = deny all.',
+        hAuthToken: 'Shared secret; both nodes must match. Leave blank to keep.',
+        hRendezvousBackend: 'How nodes discover each other: http service or private git repo.',
+        hRendezvousUrl: 'Base URL of the http rendezvous service.',
+        hRendezvousToken: 'Token for the http rendezvous service. Leave blank to keep.',
+        hGitPlatform: 'Hosting platform of the private repo used for ticket exchange.',
+        hGitRepo: 'Fixed private repo name for ticket exchange (not editable).',
+        hGitToken: 'Access token; source shown below. Read-only.',
+        hHostId: 'Hardware-derived host identity; used to name the ticket file.',
+        hIrohBinary: 'iroh executable; auto-detected from PATH.',
+        hIrohTicket: 'P2P ticket; obtained from rendezvous when using iroh/mesh.',
+        hModel: 'Default model for dispatched tasks; follows host default if unset.',
       },
       zh: {
         label: '联邦网络', off: '未启用', peers: '节点', online: '在线',
@@ -62,6 +80,24 @@ window.__ModuleLoader__.load({
         fGitPlatform: 'Git 平台', fGitOwner: 'Git 所有者', fGitRepo: 'Git 仓库',
         fHostId: '主机 ID', fGitToken: 'Git 令牌', fIrohBinary: 'iroh 程序', fIrohTicket: 'iroh ticket',
         fModel: '默认模型', fName: '显示名称', fSecretHint: '留空表示保持不变',
+        // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
+        hPeerId: '本节点在联邦中的唯一 ID（需与对端不同）。',
+        hName: '对端节点看到的显示名称。', dName: 'DSH',
+        hListenPort: '联邦 daemon 监听的本地 TCP 端口，0 = 自动分配。', dListenPort: '0',
+        hListenHost: '绑定地址。127.0.0.1 = 仅本机；0.0.0.0 = 所有网卡。',
+        hTransport: '传输模式：direct（TCP）/ iroh（P2P 隧道）/ mesh（全互联）。',
+        hAllowedPeers: '允许派活的对端节点 ID，逗号分隔；留空 = 拒绝所有。',
+        hAuthToken: '共享密钥，两端必须一致；留空表示保持不变。',
+        hRendezvousBackend: '节点互相发现的方式：http 服务或私有 Git 仓库。',
+        hRendezvousUrl: 'http 会合服务的地址。',
+        hRendezvousToken: 'http 会合服务的令牌；留空表示保持不变。',
+        hGitPlatform: '交换 ticket 所用私有仓库的托管平台。',
+        hGitRepo: '交换 ticket 用的固定私有仓库名（不可修改）。',
+        hGitToken: '访问令牌；来源见下方，只读不手填。',
+        hHostId: '硬件派生的主机身份，用于命名 ticket 文件。',
+        hIrohBinary: 'iroh 可执行程序，从 PATH 自动探测。',
+        hIrohTicket: 'P2P ticket；用 iroh/mesh 时从会合服务获取。',
+        hModel: '派活使用的默认模型；不填则跟随宿主默认。',
       },
     }
     const pick = l => String(l || '').toLowerCase().startsWith('zh') ? STRINGS.zh : STRINGS.en
@@ -121,6 +157,11 @@ window.__ModuleLoader__.load({
         '.dsh-fed-selrow select{width:100%;box-sizing:border-box;padding:6px 8px;font-family:inherit;font-size:12px;',
         'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-0);',
         'border:1px solid var(--dsw-alias-border-l1);border-radius:7px;}',
+        // 状态胶囊：shell.overlay 浮层 click-through，这里显式 opt back into pointer events
+        '.dsh-fed-capsule{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;',
+        'pointer-events:auto;user-select:none;white-space:nowrap;font-size:11px;',
+        'color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-0);',
+        'border:1px solid var(--dsw-alias-border-l1);border-radius:999px;}',
       ].join('')
     }
 
@@ -134,6 +175,9 @@ window.__ModuleLoader__.load({
           })
         return res.json()
       }
+
+      // 用途说明小字：每个可设置项一行，跟在 label 后面。
+      const hintEl = text => h('div', { className: 'dsh-fed-muted', style: { margin: '2px 0 4px' } }, text)
 
       function FederationPanel() {
         const [localeId, setLocaleId] = useState(() => readLocaleId(locale))
@@ -500,42 +544,48 @@ window.__ModuleLoader__.load({
             !cfg
               ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.off)
               : h('div', { style: { marginTop: 8 } },
-                // 必填/可编辑字段
+                // 必填/可编辑字段：每项带用途说明小字 + 默认值 placeholder
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fPeerId),
+                  h('label', null, t.fPeerId),
+                  hintEl(t.hPeerId),
                   h('input', {
                     className: 'dsh-fed-input', value: cfgDraft.peerId ?? '',
                     'aria-label': t.fPeerId, onChange: e => setCfgField('peerId', e.target.value),
                   })),
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fName),
+                  h('label', null, t.fName),
+                  hintEl(t.hName),
                   h('input', {
-                    className: 'dsh-fed-input', value: cfgDraft.name ?? '',
+                    className: 'dsh-fed-input', value: cfgDraft.name ?? '', placeholder: 'DSH',
                     'aria-label': t.fName, onChange: e => setCfgField('name', e.target.value),
                   })),
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fListenPort),
+                  h('label', null, t.fListenPort),
+                  hintEl(t.hListenPort),
                   h('input', {
                     className: 'dsh-fed-input', type: 'number', min: 0, max: 65535,
-                    value: cfgDraft.listenPort ?? 0,
+                    value: cfgDraft.listenPort ?? 0, placeholder: '0',
                     'aria-label': t.fListenPort,
                     onChange: e => setCfgField('listenPort', Number(e.target.value)),
                   })),
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fListenHost),
+                  h('label', null, t.fListenHost),
+                  hintEl(t.hListenHost),
                   h('input', {
-                    className: 'dsh-fed-input', value: cfgDraft.listenHost ?? '127.0.0.1',
+                    className: 'dsh-fed-input', value: cfgDraft.listenHost ?? '127.0.0.1', placeholder: '127.0.0.1',
                     'aria-label': t.fListenHost, onChange: e => setCfgField('listenHost', e.target.value),
                   })),
                 h('div', { className: 'dsh-fed-selrow' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fTransport),
+                  h('label', null, t.fTransport),
+                  hintEl(t.hTransport),
                   h('select', {
                     value: cfgDraft.transportMode ?? 'direct',
                     'aria-label': t.fTransport,
                     onChange: e => setCfgField('transportMode', e.target.value),
                   }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, `${t.fAllowedPeers}`),
+                  h('label', null, `${t.fAllowedPeers}`),
+                  hintEl(t.hAllowedPeers),
                   h('input', {
                     className: 'dsh-fed-input',
                     value: Array.isArray(cfgDraft.allowedPeers) ? cfgDraft.allowedPeers.join(', ') : (cfgDraft.allowedPeers ?? ''),
@@ -543,7 +593,8 @@ window.__ModuleLoader__.load({
                     onChange: e => setCfgField('allowedPeers', e.target.value),
                   })),
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, `${t.fAuthToken}（${t.fSecretHint}）`),
+                  h('label', null, `${t.fAuthToken}（${t.fSecretHint}）`),
+                  hintEl(t.hAuthToken),
                   h('input', {
                     className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
                     value: cfgSecrets.authToken ?? '', placeholder: cfg.secrets?.authToken ? t.settingsSet : t.settingsUnset,
@@ -551,20 +602,23 @@ window.__ModuleLoader__.load({
                   })),
                 // 会合方式选择
                 h('div', { className: 'dsh-fed-selrow' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fRendezvousBackend),
+                  h('label', null, t.fRendezvousBackend),
+                  hintEl(t.hRendezvousBackend),
                   h('select', {
                     value: cfgDraft.rendezvousBackend ?? 'http',
                     'aria-label': t.fRendezvousBackend,
                     onChange: e => setCfgField('rendezvousBackend', e.target.value),
                   }, ['http', 'git'].map(m => h('option', { key: m, value: m }, m)))),
                 cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, t.fRendezvousUrl),
+                  h('label', null, t.fRendezvousUrl),
+                  hintEl(t.hRendezvousUrl),
                   h('input', {
                     className: 'dsh-fed-input', value: cfgDraft.rendezvousUrl ?? '',
                     'aria-label': t.fRendezvousUrl, onChange: e => setCfgField('rendezvousUrl', e.target.value),
                   })),
                 cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
-                  h('label', { className: 'dsh-fed-muted' }, `${t.fRendezvousToken}（${t.fSecretHint}）`),
+                  h('label', null, `${t.fRendezvousToken}（${t.fSecretHint}）`),
+                  hintEl(t.hRendezvousToken),
                   h('input', {
                     className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
                     value: cfgSecrets.rendezvousToken ?? '',
@@ -574,26 +628,23 @@ window.__ModuleLoader__.load({
                   })),
                 cfgDraft.rendezvousBackend === 'git' && h('div', null,
                   h('div', { className: 'dsh-fed-selrow' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fGitPlatform),
+                    h('label', null, t.fGitPlatform),
+                    hintEl(t.hGitPlatform),
                     h('select', {
                       value: cfgDraft.gitPlatform ?? 'gitee',
                       'aria-label': t.fGitPlatform,
                       onChange: e => setCfgField('gitPlatform', e.target.value),
                     }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
+                  // Git 所有者由令牌反查，仓库名固定不可改——两者都只读展示在下方自动项，不再给输入框
                   h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fGitOwner),
-                    h('input', {
-                      className: 'dsh-fed-input', value: cfgDraft.gitOwner ?? '',
-                      'aria-label': t.fGitOwner, onChange: e => setCfgField('gitOwner', e.target.value),
-                    })),
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', { className: 'dsh-fed-muted' }, t.fGitRepo),
-                    h('input', {
-                      className: 'dsh-fed-input', value: cfgDraft.gitRepo ?? '',
-                      'aria-label': t.fGitRepo, onChange: e => setCfgField('gitRepo', e.target.value),
-                    }))),
+                    h('label', null, t.fGitRepo),
+                    hintEl(t.hGitRepo),
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fGitRepo}: ${cfg.auto?.gitRepo?.value ?? 'federation-RENDEZVOUS'} · ${t.settingsFrom}=fixed`))),
                 // 自动获取项：只读展示来源，不给输入框
                 h('div', { className: 'dsh-fed-h', style: { marginTop: 10 } }, t.settingsAuto),
+                h('div', { className: 'dsh-fed-auto' },
+                  `${t.fGitOwner}: ${cfg.auto?.gitOwner?.value || '—'} · ${t.settingsFrom}=${cfg.auto?.gitOwner?.source || '—'}`),
                 h('div', { className: 'dsh-fed-auto' },
                   `${t.fHostId}: ${cfg.auto?.hostId?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.hostId?.source ?? '—'}`),
                 h('div', { className: 'dsh-fed-auto' },
@@ -617,12 +668,51 @@ window.__ModuleLoader__.load({
       return FederationPanel
     }
 
+    // 状态胶囊：root scope 的 shell.overlay 浮层，任何会话都不丢 entry。
+    // 只显示状态点 + 节点数，让用户在输入框附近随时看到联邦是否在线；完整面板仍在 plugins.tab。
+    function makeCapsule(locale) {
+      function StatusCapsule() {
+        const [localeId, setLocaleId] = useState(() => readLocaleId(locale))
+        const [peers, setPeers] = useState([])
+        const [available, setAvailable] = useState(false)
+        const t = pick(localeId)
+        useEffect(() => {
+          if (!locale || typeof locale.subscribe !== 'function') return
+          return locale.subscribe(() => setLocaleId(readLocaleId()))
+        }, [])
+        useEffect(() => {
+          let alive = true
+          const refresh = async () => {
+            try {
+              const d = await fetch('/federation/peers', { headers: { Accept: 'application/json' } }).then(r => r.json())
+              if (!alive) return
+              setAvailable(d.available === true)
+              setPeers(Array.isArray(d.peers) ? d.peers : [])
+            } catch { if (alive) { setAvailable(false); setPeers([]) } }
+          }
+          refresh()
+          const id = setInterval(refresh, 5000)
+          return () => { alive = false; clearInterval(id) }
+        }, [])
+        const state = !available ? 'warning' : (peers.length ? 'success' : 'idle')
+        return h('div', {
+          className: 'dsh-fed-capsule',
+          title: `${t.label} · ${peers.length} ${t.peers}`,
+        },
+          h('span', { className: 'dsh-fed-dot', 'data-state': state }),
+          h('span', null, `${t.label} · ${peers.length} ${t.peers}`))
+      }
+      return StatusCapsule
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
         const locale = ctx.get('locale')
         const FederationPanel = makePanel(locale)
-        return ctx.slots.inject('plugins.tab', () =>
+        const StatusCapsule = makeCapsule(locale)
+        // 完整面板入口（root scope tab）+ 状态胶囊（root scope 浮层），两者并存、都不随会话切换丢失。
+        const offTab = ctx.slots.inject('plugins.tab', () =>
           ctx.slots.register(
             {
               name: 'plugins.tab',
@@ -632,6 +722,17 @@ window.__ModuleLoader__.load({
             },
             FederationPanel,
           ))
+        const offOverlay = ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'dsh-federation-status',
+              order: 8,
+              label: () => pick(readLocaleId(locale)).label,
+            },
+            StatusCapsule,
+          ))
+        return () => { offTab?.(); offOverlay?.() }
       },
     }
   },

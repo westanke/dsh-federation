@@ -95,8 +95,16 @@ async function main() {
   assert.ok(d.auto.hostId?.source, 'hostId 应带来源')
   assert.ok(d.auto.gitToken && typeof d.auto.gitToken.configured === 'boolean')
   assert.ok(d.auto.irohBinary?.value)
-  for (const k of ['hostId', 'gitToken', 'irohBinary', 'irohTicket', 'model', 'gitToken', 'sharedSecret']) {
-    assert.ok(!Object.hasOwn(d.editable, k), `${k} 是自动获取项，不应出现在可编辑字段`)
+  // issue IL4H07：owner 从令牌反查、仓库名固定，两者都不再是可编辑字段，只在 auto 只读展示。
+  // 测试环境无 git token，反查不会成功，owner/source 为空属正常——只断言结构存在。
+  assert.ok(Object.hasOwn(d.auto, 'gitOwner'), 'auto 应含 gitOwner 反查结果')
+  assert.ok(typeof d.auto.gitOwner.value === 'string' && typeof d.auto.gitOwner.source === 'string',
+    'gitOwner 应带 value/source 字段')
+  assert.ok(Object.hasOwn(d.auto, 'gitRepo'), 'auto 应含 gitRepo 固定值')
+  assert.equal(d.auto.gitRepo.value, 'federation-RENDEZVOUS', 'gitRepo 应固定')
+  assert.equal(d.auto.gitRepo.source, 'fixed', 'gitRepo 来源应为 fixed')
+  for (const k of ['hostId', 'gitToken', 'irohBinary', 'irohTicket', 'model', 'gitToken', 'sharedSecret', 'gitOwner', 'gitRepo']) {
+    assert.ok(!Object.hasOwn(d.editable, k), `${k} 不应出现在可编辑字段`)
   }
 
   // 2. POST 未知字段一律拒绝（含自动获取项、含任意结构）。
