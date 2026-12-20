@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.6 (2026-12-20)
+
+Patch release：修复面板按钮浅色主题不可见，新增 iroh 二进制按系统一键下载。
+
 - 修复联邦面板所有按钮（派活/发送/取消/发送文件/保存）在浅色主题下不可见：`.dsh-fed-btn` 用了 DSH 主题里不存在的 `--dsw-alias-accent-primary`（透明底，无 fallback）+ `--dsw-alias-on-accent-primary`（白字），白字透明底导致隐形。改用 DSH 官方按钮配对 `button-primary-fill` + `label-primary-foreground`（均带 fallback），并把不存在的 `--dsw-alias-bg-layer-0` / `--dsw-alias-accent-primary` 全部替换为存在变量。`test/bugfix-regressions.mjs` 加主题变量白名单断言，全量 18 套 e2e 全绿。
 - 新增 iroh 二进制按系统下载：传输模式选 iroh/mesh 后，设置区出现平台下拉（自动识别当前系统，5 种平台）与下载按钮。服务端从 AtomGit / Gitee / GitHub 三源同时竞速下载（实测 0.43s / 3.78s / GitHub 60s 超时），三源 sha256 交叉验证一致才落盘到 `var/iroh/`（禁 /tmp），单源 20s 超时、64MB 上限，失败只回固定码。下载后 `resolveIrohBinary` 自动探测启用，无需手填路径。新增 `host/iroh-download.js`、`test/iroh-download.mjs`、`POST /federation/iroh/download`；全量 19 套 e2e 全绿，真实网络实测 AtomGit 胜出（5.7MB，2s，sha256 与官方一致）。
 

@@ -87,7 +87,9 @@ async function main() {
   console.log('serve#2 ticket:', serve.t.ticket.slice(0, 50) + '...')
 
   // 给 dial 的看门狗时间检测掉线 + 重新发现 + 重建隧道。
-  await wait(12000)
+  // 固定 sleep 12s 在负载高时不够（全量回归里偶发 peers 为空），轮询等 peer 上线更稳。
+  const deadline = Date.now() + 20000
+  while (!dialD.peers().some(p => p.id === 'peer-a') && Date.now() < deadline) await wait(250)
   console.log('dial peers after reconnect:', JSON.stringify(dialD.peers()))
   // 对端 executor 换成新返回文本，验证确实连到了新 serve
   const second = await dispatch(dialD, 'peer-a', '第二轮')
