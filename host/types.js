@@ -20,6 +20,7 @@
  * @property {string} name
  * @property {boolean} online
  * @property {string[]} [capabilities]
+ * @property {Record<string,string>} [env] 对端握手上报的简单环境画像（os/arch/language/runtime）
  */
 
 /** 一次派活请求。capability 按 allowlist 授权，不在名单内由 daemon 拒绝。 */

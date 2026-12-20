@@ -23,6 +23,7 @@ import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor } from './host/executor.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
 import { resolveIrohBinary } from './host/iroh-tunnel.js'
+import { collectEnvironment } from './host/environment.js'
 import {
   downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
 } from './host/iroh-download.js'
@@ -408,7 +409,11 @@ export function apply(ctx, config = {}) {
   })
 
   const daemon = new FederationDaemon({
-    identity: { id: peerId, name, online: true, capabilities: ['agent'] },
+    identity: {
+      id: peerId, name, online: true, capabilities: ['agent'],
+      // 握手上报本机简单环境画像（os/arch/language/runtime），对端可见、可引进 prompt。
+      env: collectEnvironment({ includeHostname: config.includeHostname === true }),
+    },
     transport,
     executor,
     fileTransfer,
@@ -516,6 +521,91 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  // ---- 把联邦成员引进 prompt + 让 agent 能派活 ----------------------------------
+  // ① systemPrompt：把当前在线联邦成员（含握手上报的环境/能力画像）注入每次模型请求的
+  //    system prompt，让本地 agent 知道「有哪些成员可调动、各自什么系统/语言/工具」。
+  // ② tools：注册 federation_dispatch，agent 据此把任务派给指定成员（复用上面的 invoke）。
+  // 两者都注册在 ctx.effect 下，插件卸载即清理。
+  const describeEnv = env => {
+    if (!env || typeof env !== 'object') return ''
+    const parts = []
+    for (const key of ['os', 'arch', 'language', 'runtime', 'tools']) {
+      const v = env[key]
+      if (v === undefined || v === null || v === '') continue
+      if (Array.isArray(v)) { if (v.length) parts.push(`${key}=${v.join('/')}`) }
+      else parts.push(`${key}=${v}`)
+    }
+    return parts.join(', ')
+  }
+  const membersPrompt = () => {
+    const peers = daemon.peers()
+    const lines = peers.map(p => {
+      const env = describeEnv(p.env)
+      return `- ${p.id}${p.name && p.name !== p.id ? ` (${p.name})` : ''}${env ? ` [${env}]` : ''}`
+    })
+    return [
+      '# Federated peers (dsh-federation)',
+      'These remote DSH agents are online and can be dispatched tasks via the federation_dispatch tool.',
+      'Each line lists the peer id, name, and its self-reported environment/capabilities (os, arch, language, runtime, tools such as adb/hdc).',
+      peers.length ? lines.join('\n') : '(no peers online)',
+    ].join('\n')
+  }
+  ctx.effect(() => {
+    const offs = []
+    if (typeof ctx.systemPrompt?.section === 'function') {
+      offs.push(ctx.systemPrompt.section({
+        name: 'federation-peers',
+        order: 600,
+        text: () => membersPrompt(),
+      }))
+    }
+    if (typeof ctx.tools?.register === 'function') {
+      offs.push(ctx.tools.register({
+        name: 'federation_dispatch',
+        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the peer ids listed in the "Federated peers" system section. Only dispatch to peers that are online; the peer id is the exact id from that list.',
+        parameters: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: 'Exact peer id from the Federated peers list.' },
+            prompt: { type: 'string', description: 'The task to send to the remote agent.' },
+          },
+          required: ['target', 'prompt'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              text: { type: 'string' },
+              code: { type: 'string' },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok ? String(value.text ?? 'dispatched') : `dispatch failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args, exec) {
+          const target = typeof args?.target === 'string' ? args.target.trim() : ''
+          const promptText = typeof args?.prompt === 'string' ? args.prompt.trim() : ''
+          if (!target || !promptText) return { ok: false, code: 'invalid-params' }
+          const params = { prompt: promptText }
+          if (runtimeModel.provider) params.provider = runtimeModel.provider
+          if (runtimeModel.model) params.model = runtimeModel.model
+          if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
+          const res = await invoke(target, 'agent', params, undefined, `tool-${crypto.randomUUID()}`)
+          if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
+          return res.ok
+            ? { ok: true, text: String(res.text ?? '') }
+            : { ok: false, code: res.code ?? 'runtime-error' }
+        },
+      }))
+    }
+    return () => { for (const off of offs) { try { off?.() } catch { /* 卸载清理容错 */ } } }
+  }, 'federation.agent-bridge')
+
   // 房间消息：内存环形缓冲（面板即时读）+ JSONL 持久化（重启可回放）。
   const roomMessages = []
   const roomMax = 200
@@ -535,7 +625,10 @@ export function apply(ctx, config = {}) {
         handler: (_req, res) => json(res, 200, {
           peers: daemon.peers(),
           available: true,
-          self: { id: peerId, name, capabilities: ['agent'] },
+          self: {
+            id: peerId, name, capabilities: ['agent'],
+            env: collectEnvironment({ includeHostname: config.includeHostname === true }),
+          },
           transport: {
             mode,
             ...(mode === 'direct' ? { listenHost, listenPort }

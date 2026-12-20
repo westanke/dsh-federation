@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **成员引进 prompt + `@` 派活**（2026-12-21）：联邦成员握手时上报简单环境画像（os/arch/language/runtime + 可用工具能力如 `adb`/`hdc`，只记工具名不记路径，隐私不采集 IP/令牌/路径）。Host 侧 `systemPrompt.section` 把在线成员清单（含环境）注入每次模型请求，让 agent 知道有哪些成员可调动；注册 `federation_dispatch` 工具，agent 据此把任务派给指定成员。Client 侧注册 `@` source（`trigger:'@'`，组名 `federation`）：`candidates` 列成员（含环境描述）、`codec.serialize` 把成员序列化成结构化文本引进 prompt、`matchEnter` 拦截「@成员 任务」整行直接调 `/federation/invoke` 派活（不走本地 agent，机制同 `/goal`）。`test/member-environment.mjs` 覆盖环境采集/隐私边界/hello 上报/工具与 source 注册。
 - 状态胶囊改为两处显示且输入框内更精简：输入框工具行 `conversation.input.left`（模型选择器之前）放精简版（状态点 + 纯节点数）；输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」）。两处共用同一份 `/federation/peers` 数据（5s 刷新）；完整面板入口仍在 root scope 的 `plugins.tab`，不受影响。回归 `test/entry-slot.mjs` 覆盖三槽位注入与呈现区分。
 
 ## 0.0.8 (2026-12-21)

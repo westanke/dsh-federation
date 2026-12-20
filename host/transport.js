@@ -28,7 +28,7 @@
  * 跨实例信封（一行 NDJSON）。`from` 由接收端按传输层身份覆盖，不信任帧内自报，
  * 这里保留字段只为测试可读；daemon 一律用 transport 给的真实来源。
  * @typedef {(
- *   { v: number; t: 'hello'; from: string; name: string; capabilities: string[] } |
+ *   { v: number; t: 'hello'; from: string; name: string; capabilities: string[]; env?: Record<string,string> } |
  *   { v: number; t: 'room'; from: string; roomId: string; text: string; target?: string; sequence: number; time: number } |
  *   { v: number; t: 'invoke'; from: string; callId: string; capability: string; params?: Record<string, unknown> } |
  *   { v: number; t: 'invoke-event'; from: string; callId: string; event: FedInvokeEvent } |

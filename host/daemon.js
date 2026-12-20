@@ -136,6 +136,7 @@ export class FederationDaemon {
     const hello = {
       v: 1, t: 'hello', from: this.identity.id,
       name: this.identity.name, capabilities: this.identity.capabilities ?? [],
+      ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
     }
     await this.transport.broadcast(hello)
     // 心跳：定期广播 hello，既维持对端 lastSeen，也让 peers() 能剔除离线节点。
@@ -342,6 +343,8 @@ export class FederationDaemon {
         id: from, name: framed.name, online: true,
         ...(Array.isArray(framed.capabilities) && framed.capabilities.length > 0
           ? { capabilities: framed.capabilities } : {}),
+        ...(framed.env && typeof framed.env === 'object' && !Array.isArray(framed.env)
+          ? { env: framed.env } : {}),
       })
       // 只在**第一次**见到对方时回 hello（握手对称但收敛）——双方启动时的两次广播
       // 各自触发一次回应，之后不再回，避免「你回我我回你」无限环。
@@ -349,6 +352,7 @@ export class FederationDaemon {
         await this.transport.send(from, {
           v: 1, t: 'hello', from: this.identity.id,
           name: this.identity.name, capabilities: this.identity.capabilities ?? [],
+          ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
         })
       }
       // 对端上线（首次 hello 或重连hello）：把离线期间排队的派活 flush 出去。

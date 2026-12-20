@@ -51,15 +51,16 @@ const clientHalf = captured.factory(name => {
   if (name === 'react') return React
   throw new Error(`unexpected require: ${name}`)
 })
-assert.deepEqual(clientHalf.inject, ['slots'], 'client 应声明 slots 注入')
+assert.deepEqual(clientHalf.inject, ['slots', 'inputTriggers'], 'client 应声明 slots + inputTriggers 注入')
 
 // 4. mock ctx，捕获 apply 实际注入的槽位与注册元数据。
 const registered = []
 const injected = []
 const ctx = {
   get: key => {
-    assert.equal(key, 'locale')
-    return { getSnapshot: () => ({ active: 'zh-CN' }) }
+    if (key === 'locale') return { getSnapshot: () => ({ active: 'zh-CN' }) }
+    if (key === 'inputTriggers') return { registerSource: () => () => {} }
+    throw new Error(`unexpected get: ${key}`)
   },
   slots: {
     inject: (slotName, cb) => {

@@ -133,9 +133,10 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 装配 | `index.js` | apply：起 daemon/transport/executor，注册 REST，`ctx.effect` 清理 |
+| 装配 | `index.js` | apply：起 daemon/transport/executor，注册 REST + `systemPrompt.section`（成员清单）+ `federation_dispatch` 工具，`ctx.effect` 清理 |
 | 执行器 | `host/executor.js` | 用 `ctx.agentLoop` 真跑 agent，不依赖任何桥设施 |
 | daemon | `host/daemon.js` | 状态机：hello/peers/invoke/room，入站去重 + 固定码 |
+| 环境画像 | `host/environment.js` | 采集 os/arch/language/runtime + 可用工具名（adb/hdc 等），hello 上报，隐私不采集 IP/令牌/路径 |
 | 传输 | `host/local-transport.js` / `host/transport.js` | 真 TCP + NDJSON 编解码 |
 | iroh 隧道 | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve 子进程 + ticket 配对 + 本地转发 |
 | iroh 下载 | `host/iroh-download.js` | 平台→资产白名单映射、三源竞速、sha256 交叉校验、安全落盘 `var/iroh/` |
@@ -144,10 +145,10 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 | 派活历史 | `host/invoke-store.js` | JSONL 落盘/过滤/统计，出站与入站双向记录 |
 | 安全审计 | `host/audit-log.js` | 拒绝/畸形帧/取消/超时事件落盘，不记凭据 |
 | 文件传输 | `host/file-transfer.js` | file-* 帧分片/base64/sha256 校验/安全落盘/manifest |
-| 面板 | `client.js` | React 插件页独立 tab（root scope），四个分区铺开，同源 fetch |
+| 面板 | `client.js` | React 插件页独立 tab（root scope）+ 状态胶囊两处 + `@` 联邦成员 source（引进 prompt / 拦截派活），同源 fetch |
 | 命令行 | `cli.mjs` | status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket |
 
-## 验证状态（2026-12-20）
+## 验证状态（2026-12-21）
 
 - **插件加载**：两个隔离实例（各自 DSH_HOME）加载成功，日志出现 `listening 127.0.0.1:43010/43011`、hello 双向握手、`bound socket to peer`、`daemon ready`；REST 路由注册无报错。
 - **进程内 e2e**（`test/e2e.mjs`）：两 daemon + 真 TCP + stub agentLoop，`A 派活 → B agent 执行 → 文本回流` PASS。
@@ -164,7 +165,8 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **iroh 二进制下载**（`test/iroh-download.mjs`）：5 平台映射 / sha256 解析与文件名匹配 / 三源竞速（最快源胜出）/ 三源 sha 不一致拒绝（防投毒）/ 单源不可达降级 / 篡改与超限不落盘 / 下载后自动探测。真实网络实测 AtomGit 胜出（5.7MB，2s），落盘 sha256 与官方发布一致。
 - **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
 - **默认值与节点策略**（issue IL4IK4 / `test/peer-policy.mjs`）：端口留空或 0 取默认 43010、白名单空数组放行所有 peer、黑名单优先拒绝、`config` 回显新增 `blockedPeers`；面板去掉手填 `name`（默认取 `peerId`），顶部加联机规则说明、每个字段带【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标记。
-- **全量**：21 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
+- **成员引进 prompt + `@` 派活**（`test/member-environment.mjs`）：环境采集只含 os/arch/language/runtime + 工具名（不含 IP/路径/主机名）、hello 上报 env 存 peer 并暴露给 `/federation/peers`、`systemPrompt.section`（成员清单）+ `federation_dispatch` 工具注册、client 注册 `@` source（candidates/serialize/matchEnter 源码断言）。
+- **全量**：22 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / **member-environment** / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

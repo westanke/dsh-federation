@@ -1,0 +1,76 @@
+/**
+ * 本机环境画像（FedPeer.env / hello 帧 env 字段的来源）。
+ *
+ * 只采集「简单、非敏感」信息：系统 / 架构 / 语言 / 运行时 / 可用工具能力。
+ * 绝不采集真实 IP / MAC / 令牌 / 宿主绝对路径——隐私禁止上线（宪法 §5）。
+ * 工具能力只记工具名（如 adb / hdc），不记可执行文件路径。
+ * 纯函数、无副作用（除工具探测的只读 which），便于 e2e 断言。
+ */
+import nodeOs from 'node:os'
+import { spawnSync } from 'node:child_process'
+
+/** 默认探测的工具能力白名单：移动端调试（adb/hdc）+ 常用开发工具。 */
+export const DEFAULT_TOOLS = ['adb', 'hdc', 'git', 'node', 'npm', 'pnpm', 'python3', 'curl', 'aria2c']
+
+/**
+ * 探测本机可用的工具能力（存在即记名字，不记路径）。
+ * @param {string[]} names 工具名列表
+ * @param {object} [options] 可注入 which 命令便于测试
+ * @returns {string[]} 命中的工具名
+ */
+export function detectTools(names = DEFAULT_TOOLS, options = {}) {
+  const which = options.which ?? (process.platform === 'win32' ? 'where' : 'which')
+  const found = []
+  for (const name of names) {
+    try {
+      const r = spawnSync(which, [String(name)], { stdio: 'ignore', timeout: 2000 })
+      if (r.status === 0) found.push(String(name))
+    } catch { /* 工具不存在或探测失败：跳过，不记路径 */ }
+  }
+  return found
+}
+
+/**
+ * 采集本机环境画像。
+ * @param {object} [options] 可注入字段便于测试；includeHostname 默认 false（主机名可能含隐私）。
+ * @returns {Record<string,string|string[]>} 非空字段的精简对象
+ */
+export function collectEnvironment(options = {}) {
+  const get = (fn, fallback = '') => {
+    try { return fn() ?? fallback } catch { return fallback }
+  }
+  const platform = options.platform ?? get(() => nodeOs.platform?.() ?? process.platform)
+  const arch = options.arch ?? get(() => nodeOs.arch?.() ?? process.arch)
+  const release = options.release ?? get(() => nodeOs.release?.() ?? '')
+  const language = options.language ?? ((process.env.LANG || process.env.LC_ALL || '').split('.')[0] || '')
+  const node = options.node ?? get(() => process.versions?.node ?? '')
+  const runtime = options.runtime ?? (node ? `node ${node}` : '')
+  const hostname = options.includeHostname === true
+    ? (options.hostname ?? get(() => nodeOs.hostname?.() ?? '')) : ''
+  // 能力简报：默认探测白名单；调用方可传 tools 数组覆盖（含空数组=不探测）。
+  const tools = options.tools !== undefined
+    ? options.tools
+    : detectTools(options.toolNames ?? DEFAULT_TOOLS, options)
+  return compact({
+    os: platform,
+    arch,
+    release,
+    language,
+    runtime,
+    ...(Array.isArray(tools) && tools.length ? { tools } : {}),
+    ...(hostname ? { hostname } : {}),
+  })
+}
+
+/** 去掉空值字段，让帧更短、peer 画像更干净。 */
+export function compact(obj) {
+  const out = {}
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v === undefined || v === null || v === '') continue
+    const value = typeof v === 'string' ? v.trim() : v
+    if (value === '' || value === undefined || value === null) continue
+    if (Array.isArray(value) && value.length === 0) continue
+    out[k] = value
+  }
+  return out
+}

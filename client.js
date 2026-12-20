@@ -811,13 +811,143 @@ window.__ModuleLoader__.load({
       return StatusCapsule
     }
 
+    // 环境画像 → 人类可读短串（@ 候选描述 + 引用序列化共用）。
+    function describeEnv(env) {
+      if (!env || typeof env !== 'object') return ''
+      const out = []
+      for (const key of ['os', 'arch', 'language', 'runtime', 'tools']) {
+        const v = env[key]
+        if (v === undefined || v === null || v === '') continue
+        if (Array.isArray(v)) { if (v.length) out.push(`${key}:${v.join('/')}`) }
+        else out.push(`${key}:${v}`)
+      }
+      return out.join(' ')
+    }
+
+    // 联邦成员 @ source：把成员（含环境/能力）引进 prompt，并支持「@成员 任务」直接派活。
+    // 复用官方 InputTriggerSource 契约：candidates 列成员，codec.serialize 序列化成 prompt 文本，
+    // matchEnter 拦截整行提交——机制与 /goal 命令一致，可靠不走本地 agent。
+    function makeMentionSource(locale) {
+      let cache = { at: 0, peers: [] }
+      const loadPeers = async signal => {
+        // 5s 内复用缓存，避免每次敲 @ 都打 REST。
+        if (Date.now() - cache.at < 5000 && cache.peers.length) return cache.peers
+        try {
+          const res = await fetch('/federation/peers', {
+            headers: { Accept: 'application/json' }, signal,
+          })
+          if (!res.ok) return cache.peers
+          const data = await res.json()
+          const peers = Array.isArray(data?.peers) ? data.peers : []
+          cache = { at: Date.now(), peers }
+          return peers
+        } catch { return cache.peers }
+      }
+      const envText = env => describeEnv(env)
+      const serializeRef = (ref, signal) => {
+        // ref = peerId。把成员引用序列化成一段结构化文本进 prompt，让本地 agent
+        // 知道「这个成员在线、能派活、它是什么环境/工具能力」。
+        const t = pick(readLocaleId(locale))
+        const peer = cache.peers.find(p => p.id === ref)
+        const env = peer ? envText(peer.env) : ''
+        const lines = [
+          `<federation-peer id="${ref}"${peer?.name && peer.name !== ref ? ` name="${peer.name}"` : ''}>`,
+          `Online federated DSH peer. Dispatch tasks with the federation_dispatch tool (target="${ref}").`,
+          env ? `Self-reported environment: ${env}.` : '',
+          `</federation-peer>`,
+        ]
+        void signal
+        return Promise.resolve(lines.filter(Boolean).join('\n'))
+      }
+      return {
+        trigger: '@',
+        name: 'federation',
+        order: 50,
+        async candidates(session, req) {
+          const peers = await loadPeers(req.signal)
+          const q = String(req.query || '').toLowerCase()
+          return peers
+            .filter(p => !q || String(p.id).toLowerCase().includes(q) || String(p.name || '').toLowerCase().includes(q))
+            .map(p => {
+              const env = envText(p.env)
+              return {
+                name: String(p.id),
+                label: p.name && p.name !== p.id ? `${p.name} (${p.id})` : String(p.id),
+                description: env ? `federation · ${env}` : 'federation peer',
+                value: String(p.id),
+              }
+            })
+        },
+        onPick(pickEvent) {
+          const peer = pickEvent.candidate?.value || pickEvent.candidate?.name
+          if (!peer) return undefined
+          // 插入一个结构化引用 chip；codec.serialize 会在提交时把成员引进 prompt。
+          return {
+            insert: {
+              source: 'federation',
+              ref: String(peer),
+              label: String(pickEvent.candidate?.label || peer),
+              clipboardText: `@${peer}`,
+            },
+          }
+        },
+        codec: {
+          clipboardText: ref => `@${ref}`,
+          serialize: serializeRef,
+        },
+        // 「@成员 任务」整行提交时拦截，直接派活给对端（不走本地 agent）。
+        async matchEnter(session, line, signal, envelope) {
+          void session; void envelope
+          const trimmed = String(line || '').trim()
+          const m = trimmed.match(/^@([A-Za-z0-9_-]+)\s*([\s\S]*)$/)
+          if (!m) return undefined
+          const target = m[1]
+          const task = m[2].trim()
+          if (!task) return undefined // 只有 @成员没任务：不拦截，让引用进 prompt
+          const peers = await loadPeers(signal)
+          if (!peers.some(p => p.id === target)) return undefined // 不是联邦成员：让默认流程处理
+          const t = pick(readLocaleId(locale))
+          return {
+            claim: {
+              name: 'federation-dispatch',
+              token: `@${target}`,
+              hint: t.send,
+              async submit(args, actx, attachments) {
+                void actx; void attachments
+                const promptText = String(args || '').trim()
+                if (!promptText) return { kind: 'error', text: 'empty task' }
+                try {
+                  const res = await fetch('/federation/invoke', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ target, capability: 'agent', params: { prompt: promptText } }),
+                    signal,
+                  })
+                  if (!res.ok) return { kind: 'error', text: `HTTP ${res.status}` }
+                  const data = await res.json()
+                  return data?.ok
+                    ? { kind: 'success', text: String(data.text ?? t.ok) }
+                    : { kind: 'error', text: String(data?.code ?? t.fail) }
+                } catch (err) {
+                  return { kind: 'error', text: String(err?.message ?? t.fail) }
+                }
+              },
+            },
+          }
+        },
+      }
+    }
+
     return {
-      inject: ['slots'],
+      inject: ['slots', 'inputTriggers'],
       apply(ctx) {
         const locale = ctx.get('locale')
         const FederationPanel = makePanel(locale)
         const CompactCapsule = makeCapsule(locale, 'compact')
         const BarCapsule = makeCapsule(locale, 'bar')
+        const inputTriggers = ctx.get('inputTriggers')
+        const offMention = typeof inputTriggers?.registerSource === 'function'
+          ? inputTriggers.registerSource(makeMentionSource(locale))
+          : undefined
         // 完整面板入口（root scope tab）+ 状态胶囊两处（输入框工具行左侧 + 输入框下方状态条）。
         const offTab = ctx.slots.inject('plugins.tab', () =>
           ctx.slots.register(
@@ -849,7 +979,7 @@ window.__ModuleLoader__.load({
             },
             BarCapsule,
           ))
-        return () => { offTab?.(); offInput?.(); offDock?.() }
+        return () => { offTab?.(); offInput?.(); offDock?.(); offMention?.() }
       },
     }
   },

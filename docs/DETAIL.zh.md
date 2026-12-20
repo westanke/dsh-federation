@@ -14,6 +14,8 @@
 
 面板现在有「派活 / 房间 / 文件 / 设置」四个分区：派活把任务交给对端 agent；房间给所有节点广播一条消息（可指定单个目标），消息在面板内按节点分组显示；文件跨主机收发；设置只列必要字段并带默认值，能自动获取的只读展示；选 iroh/mesh 且本机未装 iroh-serve 时保存即自动下载。派活带端到端超时（默认 90s，可用 `timeoutMs` 调整），对端卡住或崩溃会收敛为失败，不会永远停在「执行中…」。
 
+在 DSH 会话里可以直接调动联邦成员：每个成员连接握手（hello 帧）时上报一份**简单环境画像**——系统、架构、语言、运行时，以及本机可用的工具名（如 `adb`、`hdc`）；画像只记工具名，不采集 IP、路径、主机名或令牌。Host 把在线成员清单（含画像）注入每次模型请求的 system prompt（`systemPrompt.section`），并注册 `federation_dispatch` 工具，让 agent 知道有哪些成员可调动、能把任务派给谁。会话输入框敲 `@` 触发联邦成员候选（带环境描述），选中后成员信息以结构化文本引进 prompt；整行输入「@成员 任务」回车则直接派活给对端（复用 `/federation/invoke`，不走本地 agent，机制与 `/goal` 命令一致）。回归见 `test/member-environment.mjs`。
+
 ### 会话级槽位新会话丢 entry
 
 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab）承载完整面板。状态胶囊是纯展示（非入口），可以放 session scope 槽位——现分两处：`conversation.input.left`（输入框内精简版）+ `conversation.composer.dock`（下方状态条原版），新会话重建最多丢数字、不影响派活。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言注入三处槽位、注册 id 与 label thunk。
@@ -25,6 +27,10 @@
 ### 联机规则要写给人看
 
 跨主机配置里「必须一致」和「必须不同」的字段混在一起，用户靠猜就会连不上。面板顶部直接写一段规则：每台唯一 = peerId；两端一致 = 共享密钥 / 传输模式 / 会合方式 / 房间码 / Git 平台与仓库；本机设置 = 端口 / 名单；本机凭据 = 各自的 Git 令牌。每个字段说明前也带同样标记，命名默认取 peerId 不再让用户填第二个名字。
+
+### 成员简报只记名字不记路径
+
+成员环境画像里的工具能力（`adb`/`hdc` 等）只上报**工具名**，绝不带可执行文件的绝对路径——路径会泄露宿主目录结构，且对端用不上。实现见 `host/environment.js` 的 `detectTools`（`which`/`where` 探测后只留 name）。画像同样不含 IP、主机名、令牌；开启主机名上报需显式 `includeHostname: true`。回归 `test/member-environment.mjs` 断言画像不含 `/` 分隔符与 `192.` 网段。
 
 ### Release 资产 302 不跟跳
 

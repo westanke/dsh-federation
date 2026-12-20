@@ -133,9 +133,10 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 
 | Layer | File | Responsibility |
 |---|---|---|
-| assembly | `index.js` | apply: start daemon/transport/executor, register REST, clean up via `ctx.effect` |
+| assembly | `index.js` | apply: start daemon/transport/executor, register REST + `systemPrompt.section` (peer roster) + `federation_dispatch` tool, clean up via `ctx.effect` |
 | executor | `host/executor.js` | run real agents via `ctx.agentLoop`, no bridge facilities |
 | daemon | `host/daemon.js` | state machine: hello/peers/invoke/room, bounded inbound dedup + fixed codes |
+| environment | `host/environment.js` | collect os/arch/language/runtime + available tool names (adb/hdc etc.), reported in hello; no IP/token/path collected |
 | transport | `host/local-transport.js` / `host/transport.js` | real TCP + NDJSON codec |
 | iroh tunnel | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve subprocess + ticket pairing + local forwarding |
 | iroh download | `host/iroh-download.js` | platform→asset allowlist, three-mirror race, sha256 cross-verification, safe save to `var/iroh/` |
@@ -144,10 +145,10 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 | history | `host/invoke-store.js` | JSONL persistence/filter/stats, both directions |
 | audit | `host/audit-log.js` | reject/malformed/cancel/timeout events persisted, no credentials |
 | file transfer | `host/file-transfer.js` | file-* frames chunk/base64/SHA-256/safe commit/manifest |
-| panel | `client.js` | React standalone plugins-page tab (root scope), four sections laid out, same-origin fetch |
+| panel | `client.js` | React standalone plugins-page tab (root scope) + status capsule (two places) + `@` federation-peer source (inject into prompt / intercept dispatch), same-origin fetch |
 | CLI | `cli.mjs` | status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket |
 
-## Verification status (2026-12-20)
+## Verification status (2026-12-21)
 
 - **Plugin load**: two isolated instances (each with its own DSH_HOME) loaded successfully — logs show `listening 127.0.0.1:43010/43011`, bidirectional hello, `bound socket to peer`, `daemon ready`; REST routes registered with no errors.
 - **In-process e2e** (`test/e2e.mjs`): two daemons + real TCP + stub agentLoop, `A dispatches → B executes → text returns` PASS.
@@ -164,7 +165,8 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Settings fields simplified** (issue IL4H07): removed the hand-filled Git owner, fixed the repo name read-only; every editable field gains a usage hint and a default-value placeholder. `engines.dsh` widened to `>=0.3.0-rc.1 <0.4.0` (compatible with 0.3.0-rc.1 onward).
 - **iroh binary download** (`test/iroh-download.mjs`): 5 platform mappings / sha256 parsing and filename match / three-mirror race (fastest wins) / reject disagreeing sha256 across mirrors (anti-poisoning) / degrade when one mirror is down / tampered or oversized payloads never saved / auto-detection after save. Real-network run: AtomGit won (5.7MB, 2s), saved sha256 matches the official release.
 - **Defaults & peer policy** (issue IL4IK4 / `test/peer-policy.mjs`): blank or 0 port falls back to 43010, an empty allow list accepts all peers, the block list takes precedence, and `config` echoes the new `blockedPeers`. The hand-filled `name` field is gone (defaults to `peerId`); the panel shows the linking rules at the top and tags every field with `[UNIQUE]` / `[MATCH BOTH]` / `[LOCAL ONLY]` / `[LOCAL CREDENTIAL]`.
-- **Full suite**: 21 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, entry-slot, file-transfer, git-rendezvous, hardening, iroh, iroh-download, iroh-fullmesh, mesh, owner-from-token, package-consistency, peer-policy, reconnect, reliability, rendezvous, room-store).
+- **Peers in prompt + `@` dispatch** (`test/member-environment.mjs`): environment collection limited to os/arch/language/runtime + tool names (no IP/path/hostname), hello-reported env stored on peer and exposed via `/federation/peers`, `systemPrompt.section` (peer roster) + `federation_dispatch` tool registration, client `@` source (candidates/serialize/matchEnter source assertions).
+- **Full suite**: 22 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, entry-slot, file-transfer, git-rendezvous, hardening, iroh, iroh-download, iroh-fullmesh, **member-environment**, mesh, owner-from-token, package-consistency, peer-policy, reconnect, reliability, rendezvous, room-store).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History
