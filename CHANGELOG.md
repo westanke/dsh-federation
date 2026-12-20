@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 修复 issue IL4G9X：`cordis.patch.yml` 的 `insert.name` 与 `client.js` 的 ModuleLoader id 由 `@local/dsh-federation` 改为 `dsh-federation`，与 npm 包名一致，解决启动 warning「1 entry did not activate」。
+- 新增 `test/package-consistency.mjs` 回归：package.json / patch / client 三处名称一致性与 files 白名单。
+
 ## 0.0.1 (2026-12-20)
 
 First published release. From `0.0.1` the plugin is versioned independently of the DSH kernel (`engines.dsh` is the kernel requirement, currently `^0.3.0-rc.3`).

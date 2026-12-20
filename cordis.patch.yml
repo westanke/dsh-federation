@@ -1,6 +1,6 @@
 - insert:
     - id: federation-panel
-      name: '@local/dsh-federation'
+      name: 'dsh-federation'
       config:
         # 联邦 daemon 显式启用：填 peerId + listenPort 才启动，否则面板显示「未启用」。
         # 两端各自配不同的 peerId/listenPort，allowedPeers 互列对方，一端配 dialHost/dialPort 主动拨号。

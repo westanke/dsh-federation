@@ -8,7 +8,7 @@
  * 外观严格对齐 DSH Web：StateDot 的 data-state 状态点、紧凑胶囊、--dsw-alias-* 白名单 token。
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-federation',
+  id: 'dsh-federation',
   factory(require) {
     const React = require('react')
     const h = React.createElement
