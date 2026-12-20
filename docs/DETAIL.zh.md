@@ -8,9 +8,9 @@
 
 > **为什么入口是插件页 tab、状态胶囊在浮层**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在完整面板放 root scope 的 `plugins.tab`（插件页独立 tab），状态胶囊放同样 root scope 的 `shell.overlay` 浮层（只显示状态点 + 节点数，让人一眼看到是否在线），两者应用生命周期内只声明一次，不受会话切换影响。详见 `调查报告/` 下相关记录。
 
-选择 `transportMode: iroh` 时，serve 端在 `/federation/iroh-ticket` 发布 ticket，dial 端填入该 ticket 即通过 iroh 隧道互联；面板状态点同样反映 peer 在线情况，链路类型可在面板读取。
+`transportMode: iroh`（默认）且配了会合发现时，自动走全互联：每台主机同时起一个 serve（在 `/federation/iroh-ticket` 公布 ticket）并从会合服务发现**其他所有**节点，为每个节点建一条 dial。任意两节点两两双向互连（A↔B、A↔C、B↔C），`irohRole` 与 `irohTicket` 都不用填——每台主机既是 server 也是 client。面板状态点反映 peer 在线情况，链路类型可在面板读取。只有没配会合发现时，`irohRole: serve/dial` + `irohTicket` 才保留原来的静态单连语义。
 
-如果两台主机都在 NAT 后、彼此不可达，可再配一套会合服务：两端填相同的会合地址/房间码/密钥，serve 端自动登记 ticket，dial 端自动发现，无需手工复制 ticket。
+两台主机都在 NAT 后、彼此不可达时，配一套会合服务即可：两端填相同的会合方式/房间码/密钥（Git 私仓或 HTTP 常驻服务），每台主机自动登记自己的 ticket、自动发现并拨号其他所有主机，无需手工复制 ticket。
 
 面板现在有「派活 / 房间 / 文件 / 设置」四个分区：派活把任务交给对端 agent；房间给所有节点广播一条消息（可指定单个目标），消息在面板内按节点分组显示；文件跨主机收发；设置只列必要字段并带默认值，能自动获取的只读展示；选 iroh/mesh 且本机未装 iroh-serve 时保存即自动下载。派活带端到端超时（默认 90s，可用 `timeoutMs` 调整），对端卡住或崩溃会收敛为失败，不会永远停在「执行中…」。
 

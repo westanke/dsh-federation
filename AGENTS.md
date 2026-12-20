@@ -150,6 +150,7 @@ test/*.mjs               ← e2e（17 套）
 - `默认模型优先级` — 单次 params > 运行时 `/federation/model` > config > 宿主默认。
 - `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`；机器向内容写进 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`，别堆回 README（README 只留快速上手）。
 - `会话级槽位新会话丢 entry` — 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位，新会话声明重建时 entry 丢失；用 root scope 的 `plugins.tab` 之类。回归见 `test/entry-slot.mjs`。
+- `iroh 双 serve 连不上` — iroh + 会合发现时自动走 mesh 全互联（每台主机同时 serve + dial 所有其他节点），不要再让用户填 serve/dial；静态 ticket 无发现才保留单连。回归见 `test/iroh-fullmesh.mjs` 与 `test/mesh.mjs`。
 - `端口 0 与空白名单 = 节点全灭` — `listenPort: 0` 让 `ready=!!listenPort` 为 false，daemon 不启动且 health 等路由 404；`allowedPeers: []` 是显式拒绝所有。端口留空/0 取默认 43010，空名单改为放行，另加黑名单优先拒绝。回归见 `test/peer-policy.mjs`。
 - `联机规则要写给人看` — 见 §1.2 宪法级原则：跨主机配置里「必须一致」与「必须不同」混在一起，用户靠猜连不上。面板顶部直接写规则（每台唯一 / 两端一致 / 本机设置 / 本机凭据），每个字段说明前带同样标记；名称默认取 peerId 不再填第二个名字。
 - `Release 资产 302 不跟跳` — Gitee release 下载链接会 302 到 `attach_files`，必须显式 `redirect:'follow'`（裸 curl 不跟跳）；且三站速度差异极大（本机实测 AtomGit 0.43s / Gitee 3.78s / GitHub 60s 超时），下载二进制不能只挂一个源。三源竞速 + sha256 交叉校验，回归见 `test/iroh-download.mjs`。

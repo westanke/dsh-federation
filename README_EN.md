@@ -26,7 +26,7 @@ Enabled only when both `peerId` and `listenPort` are set; otherwise the panel sh
 - **Dispatch**: hand tasks to a remote DSH agent for real execution; results flow back. Supports cancel, streaming, batch, history, and session resume.
 - **Messages**: room broadcast, multi-node full mesh, end-to-end encryption.
 - **Files**: cross-host chunked transfer, SHA-256 verified before commit.
-- **Cross-subnet**: iroh tunnel / rendezvous service / private Git repo ticket exchange — works behind NAT.
+- **Cross-subnet**: iroh tunnel / rendezvous / private Git repo ticket exchange — works behind NAT; every host serves and dials all others in full mesh.
 
 ## Docs
 

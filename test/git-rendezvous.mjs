@@ -35,8 +35,9 @@ async function main() {
     results.announce = await a.announce('peer-a', 'A', ticket, ['agent'], true)
     await new Promise(r => setTimeout(r, 1500))
 
-    // 2) B 发现 A（A 排除自己 peerId 后应看不到；B 应看到 A）
-    results.aSelfHidden = (await a.listPeers('peer-a')).length === 0
+    // 2) B 发现 A（A 排除自己 peerId 后应看不到自己；B 应看到 A）
+    // 仓库里可能有真实主机的 ticket，不能假设「排除自己后列表为空」，只看自己是否被过滤。
+    results.aSelfHidden = (await a.listPeers('peer-a')).every(p => p.peerId !== 'peer-a')
     const peers = await b.listPeers('peer-b')
     results.discovered = peers.some(p => p.peerId === 'peer-a' && p.ticket === ticket)
     console.log('B discovered:', JSON.stringify(peers.map(p => ({ peerId: p.peerId, hostId: p.hostId }))))

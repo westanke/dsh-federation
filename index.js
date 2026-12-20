@@ -149,12 +149,17 @@ export function apply(ctx, config = {}) {
   })
   const discovery = rendezvousBackend === 'git' ? gitRv : rendezvous
 
+  // 全互联（用户 2026-12-20 定）：mesh 模式，或 iroh 模式且配了会合发现 —— 每台主机
+  // 都起一个 serve（公布 ticket）并从会合发现其他所有节点拨入，任意两节点两两双向互连
+  // （A↔B / A↔C / B↔C）。静态 ticket 的 iroh（无 discovery）保留原 serve/dial 单连语义。
+  const fullMesh = mode === 'mesh' || (mode === 'iroh' && discovery.configured)
+
   // 直连要 peerId+listenPort；iroh serve 要 listenPort；iroh dial 要静态 ticket 或会合；
-  // mesh 要 listenPort + 会合服务（每个节点都 serve 并从会合发现其他节点）。
+  // 全互联要 listenPort + 会合服务（每个节点都 serve 并从会合发现其他节点）。
   const dialCanDiscover = irohRole === 'dial' && discovery.configured
   const meshReady = !!listenPort && discovery.configured
   const ready = mode === 'direct' ? !!listenPort
-    : mode === 'mesh' ? meshReady
+    : fullMesh ? meshReady
       : (irohRole === 'dial' ? (!!irohTicket || dialCanDiscover) : !!listenPort)
 
   // 运行时可调的默认模型 + 白名单上移到早退之前：配置面板需要展示两者，
@@ -293,7 +298,7 @@ export function apply(ctx, config = {}) {
     logger: msg => ctx.logger?.info?.(msg),
   }
   let meshManager
-  const transport = mode === 'mesh'
+  const transport = fullMesh
       ? (() => {
           const mesh = new MeshTransport({ peerId, logger: shared.logger })
           // 本节点作为 serve：公布自己的 ticket，接受其他节点拨入。
@@ -429,13 +434,13 @@ export function apply(ctx, config = {}) {
 
   // iroh serve / mesh 节点：ticket 异步生成，登记到会合服务并按 TTL/2 心跳续约；
   // 这样 NAT 后的 dial 端才能不靠手抄、自动发现对端 ticket。
-  if ((mode === 'iroh' && irohRole === 'serve' || mode === 'mesh') && discovery.configured) {
+  if ((fullMesh || (mode === 'iroh' && irohRole === 'serve')) && discovery.configured) {
     ctx.effect(() => {
       let stopped = false
       let timer
       const pump = async () => {
         if (stopped) return
-        const ticket = mode === 'mesh' ? (transport.serveTicket?.() ?? '') : transport.ticket
+        const ticket = fullMesh ? (transport.serveTicket?.() ?? '') : transport.ticket
         if (ticket) {
           try {
             if (rendezvousBackend === 'git') {
@@ -534,7 +539,7 @@ export function apply(ctx, config = {}) {
           transport: {
             mode,
             ...(mode === 'direct' ? { listenHost, listenPort }
-              : mode === 'mesh' ? { role: 'mesh', listenPort, dials: meshManager?.dials.size ?? 0 }
+              : fullMesh ? { role: 'mesh', listenPort, dials: meshManager?.dials.size ?? 0 }
                 : { role: irohRole, ...(irohRole === 'serve' ? { listenPort } : { irohLocalPort }) }),
             ...(mode === 'iroh' || mode === 'mesh' ? {
               rendezvous: {
@@ -551,11 +556,11 @@ export function apply(ctx, config = {}) {
     const offIroh = ctx.webServer.register({
       kind: 'exact', path: '/federation/iroh-ticket',
       handler: (_req, res) => {
-        const active = mode === 'mesh' || (mode === 'iroh' && irohRole === 'serve')
+        const active = fullMesh || (mode === 'iroh' && irohRole === 'serve')
         json(res, 200, {
           available: active,
-          ticket: active ? ((mode === 'mesh' ? transport.serveTicket?.() : transport.ticket) || null) : null,
-          role: mode === 'mesh' ? 'mesh' : irohRole,
+          ticket: active ? ((fullMesh ? transport.serveTicket?.() : transport.ticket) || null) : null,
+          role: fullMesh ? 'mesh' : irohRole,
         })
       },
     })
@@ -710,7 +715,7 @@ export function apply(ctx, config = {}) {
           transport: {
             mode,
             ...(mode === 'direct' ? { listenHost, listenPort }
-              : mode === 'mesh' ? { role: 'mesh', listenPort, dials: meshManager?.dials.size ?? 0 }
+              : fullMesh ? { role: 'mesh', listenPort, dials: meshManager?.dials.size ?? 0 }
                 : { role: irohRole, ...(irohRole === 'serve' ? { listenPort } : { irohLocalPort }) }),
           },
           peers: { count: peers.length, online: peers.filter(p => p.online).length, list: peers },
@@ -768,7 +773,7 @@ export function apply(ctx, config = {}) {
           allowedPeers.length
             ? `白名单 ${allowedPeers.length} 个 peer（其余拒绝）`
             : `接收所有 peer${blockedPeers.length ? `，黑名单 ${blockedPeers.length} 个` : ''}`)
-        add('transport', 'ok', `transportMode=${mode}${mode === 'iroh' ? `:${irohRole}` : ''}`)
+        add('transport', 'ok', `transportMode=${mode}${fullMesh ? ':mesh(全互联)' : (mode === 'iroh' ? `:${irohRole}` : '')}`)
         if (mode === 'direct' && listenHost !== '127.0.0.1') {
           add('authToken', authToken ? 'ok' : 'error',
             authToken ? '非回环监听已设 authToken' : '非回环监听未设 authToken，任何人都可连入',
@@ -914,5 +919,5 @@ export function apply(ctx, config = {}) {
     }
   }, 'federation.rest')
 
-  ctx.logger?.info?.(`[federation] daemon ready: ${peerId} (${mode}${mode === 'iroh' ? `:${irohRole}` : ''})`)
+  ctx.logger?.info?.(`[federation] daemon ready: ${peerId} (${mode}${fullMesh ? ':mesh(全互联)' : (mode === 'iroh' ? `:${irohRole}` : '')})`)
 }

@@ -109,8 +109,8 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 
 - **二进制**：设 `irohBinary` 或环境变量 `IROH_SERVE_BIN` 指向 `iroh-serve`。预编译 linux-amd64 在 `artifacts/iroh-serve/`，要求 GLIBC ≥ 2.29。
 - **iroh 自动下载**：传输模式选 `iroh` / `mesh`（默认 iroh）保存时，若本机尚未安装 iroh-serve 就由服务端自动下载——平台下拉默认识别当前系统（5 种平台），三源竞速（AtomGit / Gitee / GitHub，实测 0.43s / 3.78s / GitHub 60s 超时）、三源 sha256 交叉验证一致才落盘到 `var/iroh/`，下载后 `resolveIrohBinary` 自动探测启用，无需手填路径。面板也保留手动下载按钮。单源 20s 超时、64MB 上限；失败只回固定码，不回显宿主路径。
-- **serve 端**：`transportMode: iroh`、`irohRole: serve`、`peerId`、`listenPort`、`allowedPeers`、`authToken`。启动后从 `GET /federation/iroh-ticket` 取 ticket，或看日志 `ticket ready`。
-- **dial 端**：`transportMode: iroh`、`irohRole: dial`、`irohTicket` 填上面 ticket、`allowedPeers`/`authToken` 一致、`irohLocalPort` 可留 0。
+- **全互联（默认，配了会合发现时）**：`transportMode: iroh`（默认）且会合发现已配（`rendezvousBackend: git` 有 Git 令牌，或 `http` 三项齐全）时，自动走 mesh 全互联：每台主机同时起一个 serve（公布 ticket）并从会合服务发现其他**所有**节点，为每个节点建一条 dial。任意两节点两两双向互连（A↔B、A↔C、B↔C），`meshPollMs` 控制发现间隔。此时 `irohRole` / `irohTicket` 都不用填——每台主机既是 server 也是 client。
+- **静态 ticket 单连（无会合发现时）**：`transportMode: iroh`、`irohRole: serve` 或 `dial`、`irohTicket` 填对端 ticket，保留原 serve/dial 单连语义。`irohLocalPort` 可留 0。
 - **relay**：`irohRelayMode: ap` 走 n0 亚太公共 relay（ticket 生成约 10s）；`custom` + `irohRelayUrl` 自建；留空用二进制默认。
 
 两台 NAT 后主机互相知道分两层：**主机身份**由 hello 握手互报 `peerId/name/capabilities`，不依赖 IP；**ticket** 由 serve 端产生，经双方可达的会合机转交——会合机跑 `node host/rendezvous-server.js --port 44000 --networks '{"team-a":"同一个密钥"}'`，两端配相同的 `rendezvousUrl/rendezvousNetwork/rendezvousToken`，serve 端自动 announce、dial 端自动长轮询发现。`network` 是房间码、`token` 是密钥，二者一致才能看到彼此 ticket；生产环境给会合服务套 HTTPS 反代。
@@ -122,7 +122,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **invoke 超时**：`config.timeoutMs`（默认 90000）同时驱动执行器与 daemon pending。
 - **入站去重有界**：`seenInbound` 带 TTL 与上限（`seenInboundMax` 默认 4096）。
 - **peer 心跳**：每 `heartbeatMs`（默认 30s）广播 hello，`peers()` 过滤 `peerTtlMs`（默认 90s）未刷新的节点。
-- **mesh**：`transportMode: mesh` 每个节点起 serve 并从会合服务发现其他节点动态建 dial，`meshPollMs` 控制发现间隔，适合 3+ 节点。
+- **mesh**：`transportMode: mesh` 或 `iroh` + 会合发现（默认）都走全互联：每个节点起 serve 并从会合发现其他节点动态建 dial，`meshPollMs` 控制发现间隔，适合任意节点数。
 - **自动接管**：dial 端心跳探测目标掉线，经会合重新发现 ticket 重建隧道（serve 重启换 ticket 也能恢复）；`autoReconnect/peerDownMs/reconnectBackoffMs` 可调。
 - **房间持久化**：`roomStoreDir` 填目录即 JSONL 落盘，`roomMaxLines` 上限。
 - **端到端加密**：direct 模式两端填相同 `sharedSecret` 即启用 AES-256-GCM（`FED1.` 线格式，兼容明文）；iroh 隧道自带加密无需此项。
@@ -164,7 +164,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **iroh 二进制下载**（`test/iroh-download.mjs`）：5 平台映射 / sha256 解析与文件名匹配 / 三源竞速（最快源胜出）/ 三源 sha 不一致拒绝（防投毒）/ 单源不可达降级 / 篡改与超限不落盘 / 下载后自动探测。真实网络实测 AtomGit 胜出（5.7MB，2s），落盘 sha256 与官方发布一致。
 - **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
 - **默认值与节点策略**（issue IL4IK4 / `test/peer-policy.mjs`）：端口留空或 0 取默认 43010、白名单空数组放行所有 peer、黑名单优先拒绝、`config` 回显新增 `blockedPeers`；面板去掉手填 `name`（默认取 `peerId`），顶部加联机规则说明、每个字段带【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标记。
-- **全量**：20 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
+- **全量**：21 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史
