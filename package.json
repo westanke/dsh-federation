@@ -1,6 +1,6 @@
 {
   "name": "dsh-federation",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "private": false,
   "type": "module",
   "description": "Self-contained DSH plugin: federation dispatch, messaging and file transfer across DSH servers",
