@@ -47,6 +47,7 @@ export class IrohTransport {
       listenPort: this.role === 'serve' ? Number(options.listenPort) || 0 : 0,
       listenHost: '127.0.0.1',
       allowedPeers: Array.isArray(options.allowedPeers) ? options.allowedPeers : [],
+      blockedPeers: Array.isArray(options.blockedPeers) ? options.blockedPeers : [],
       authToken: options.authToken ?? '',
       logger: options.logger,
       audit: options.audit,

@@ -128,7 +128,14 @@ export class LocalTcpTransport {
       socket.destroy()
       return undefined
     }
-    if (!this.options.allowedPeers.includes(claimed)) {
+    if (Array.isArray(this.options.blockedPeers) && this.options.blockedPeers.includes(claimed)) {
+      this.audit?.record('hello-blocked', { peer: claimed })
+      this.log(`rejected hello from blocked peer ${claimed}`)
+      socket.destroy()
+      return undefined
+    }
+    // 白名单留空 = 接收所有 peer（issue IL4IK4）；非空才按名单拒绝。
+    if (this.options.allowedPeers.length && !this.options.allowedPeers.includes(claimed)) {
       this.audit?.record('hello-unlisted', { peer: claimed, reason: 'peer-not-in-whitelist' })
       this.log(`rejected hello from unlisted peer ${claimed}`)
       socket.destroy()

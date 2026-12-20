@@ -169,11 +169,11 @@ async function withPair(fn) {
     webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
   })
   apply(makeCtx(routesA, disposersA), {
-    peerId: 'A', name: 'A', listenPort: 39131, listenHost: '127.0.0.1',
+    peerId: 'A', name: 'A', listenPort: 39131, listenHost: '127.0.0.1', transportMode: 'direct',
     allowedPeers: ['B'], invokeStoreDir: dirA, roomStoreDir: dirA,
   })
   apply(makeCtx(routesB, disposersB), {
-    peerId: 'B', name: 'B', listenPort: 39132, listenHost: '127.0.0.1',
+    peerId: 'B', name: 'B', listenPort: 39132, listenHost: '127.0.0.1', transportMode: 'direct',
     allowedPeers: ['A'], dialHost: '127.0.0.1', dialPort: 39131,
     invokeStoreDir: dirB, roomStoreDir: dirB,
   })

@@ -72,7 +72,8 @@ export class MeshTransport {
  * @param options.mesh MeshTransport 实例
  * @param options.discovery 有 listPeers(exclude) 的会合客户端
  * @param options.selfId 本节点 peerId（发现时排除自己，避免自拨）
- * @param options.allowedPeers 允许互联的 peerId 白名单
+  * @param options.allowedPeers 允许互联的 peerId 白名单
+   * @param options.blockedPeers 拒绝互联的 peerId 黑名单（优先于白名单）
  * @param options.makeDialTransport (peer) => transport，为某个发现的 peer 建一条 dial
  * @param options.pollMs 发现间隔
  */
@@ -82,6 +83,7 @@ export class MeshManager {
     this.discovery = options.discovery
     this.selfId = options.selfId ?? ''
     this.allowedPeers = Array.isArray(options.allowedPeers) ? options.allowedPeers : []
+    this.blockedPeers = Array.isArray(options.blockedPeers) ? options.blockedPeers : []
     this.makeDialTransport = options.makeDialTransport
     this.pollMs = Number(options.pollMs) || 15000
     this.logger = options.logger ?? (() => {})
@@ -102,7 +104,9 @@ export class MeshManager {
     const live = new Set()
     for (const p of peers) {
       if (!p?.peerId || !p.ticket || p.peerId === this.selfId) continue
-      if (!this.allowedPeers.includes(p.peerId)) continue
+      if (this.blockedPeers.includes(p.peerId)) continue
+      // 白名单留空 = 接收所有 peer（issue IL4IK4）；非空才按名单过滤。
+      if (this.allowedPeers.length && !this.allowedPeers.includes(p.peerId)) continue
       live.add(p.peerId)
       if (this.dials.has(p.peerId)) continue
       const dial = this.makeDialTransport(p)

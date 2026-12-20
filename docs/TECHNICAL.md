@@ -10,13 +10,13 @@
 - id: federation-panel
   config:
     peerId: peer-a          # 本机唯一身份
-    name: DSH-A
-    listenPort: 43010       # 本机 TCP 监听
+    listenPort: 43010       # 本机 TCP 监听；留空或 0 = 默认 43010（非常用端口）
     listenHost: '127.0.0.1' # 绑定地址；0.0.0.0 跨网段
-    allowedPeers: [peer-b]  # 允许的对端白名单（空 = 拒绝所有）
+    allowedPeers: [peer-b]  # 允许派活的对端；留空 = 接收所有（黑名单仍生效）
+    blockedPeers: []        # 拒绝连接的节点；优先于白名单
     dialHost: ''            # 主动拨号目标（一端配即可）
     dialPort: 0
-    transportMode: direct   # direct | iroh | mesh
+    transportMode: iroh     # direct | iroh | mesh；默认 iroh
     authToken: ''           # direct 非回环监听 / iroh 必填
     provider: deepseek-official
     model: deepseek-flash
@@ -33,9 +33,18 @@
     fileTransferChunkBytes: 24576        # 分片 24KB（base64 后 32KB，单帧 < 64KB）
 ```
 
-`peerId` + `listenPort` 都填了才启用，否则面板显示「未启用」。两端各配不同 peerId/listenPort，`allowedPeers` 互列，一端填 `dialHost/dialPort` 主动拨号。鉴权统一用 `authToken`：`direct` 监听非回环时必填，`iroh` 必填。
+只需填 `peerId` 即启用（`listenPort` 留空或 0 自动取默认 43010），否则面板显示「未启用」。
 
-面板「设置」tab 只暴露必须手填项（peerId / 端口 / 绑定地址 / 传输模式 / 白名单 / 共享密钥 / 会合方式）；`rendezvousBackend: git` 时 Git 平台下拉与 Git 令牌粘贴框并排（令牌也可走环境变量 / 令牌文件，留空维持原值）。`hostId`、`irohBinary`、`irohTicket`、默认模型自动获取或经会合发现，只读展示来源不进表单；密钥用密码框、只回「是否已设置」不回明文，留空维持原值。保存按钮固定在设置区顶部（不必滚到最底），经 `configEditor` 写回 profile patch 并触发重载；无配置编辑器时点击给明确提示而非静默灰掉。
+**联机规则（面板顶部有同样一段人话说明）**：
+
+- **每台主机必须不同**：`peerId`（节点唯一标识）、`name`（已取消手填，默认取 `peerId`）。
+- **互相通信的两端必须一致**：`authToken`、`transportMode`、`rendezvousBackend`、`rendezvousNetwork`（房间码/网络）、`rendezvousToken`、`gitPlatform` 与 Git 仓库。
+- **本机设置即可**：`listenPort`（同机多实例需各自不同，不同主机可相同）、`allowedPeers` / `blockedPeers`、`listenHost`。
+- **本机凭据**：`gitToken` 各主机用自己的，只需能读写同一个私有仓库。
+
+`direct` 模式一端填 `dialHost/dialPort` 主动拨号；鉴权统一用 `authToken`：`direct` 监听非回环时必填，`iroh` 必填。
+
+面板「设置」tab 只列必要项（peerId / 端口 / 绑定地址 / 传输模式 / 白名单 / 黑名单 / 共享密钥 / 会合方式），端口、传输模式、会合方式都有默认值；`rendezvousBackend: git`（默认）时 Git 平台下拉与 Git 令牌粘贴框并排（令牌也可走环境变量 / 令牌文件，留空维持原值）。每个字段的说明前带 `【每台唯一】` / `【两端一致】` / `【本机设置】` / `【本机凭据】` 标记，顶部另有整段联机规则。`hostId`、`irohBinary`、`irohTicket`、默认模型自动获取或经会合发现，只读展示来源不进表单；密钥用密码框、只回「是否已设置」不回明文，留空维持原值。保存时若选了 iroh/mesh 且本机尚未安装 iroh-serve，会自动触发下载，不用单独点按钮。保存按钮固定在设置区顶部（不必滚到最底），经 `configEditor` 写回 profile patch 并触发重载；无配置编辑器时点击给明确提示而非静默灰掉。
 
 ## REST 端点
 
@@ -99,7 +108,7 @@
 iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层。
 
 - **二进制**：设 `irohBinary` 或环境变量 `IROH_SERVE_BIN` 指向 `iroh-serve`。预编译 linux-amd64 在 `artifacts/iroh-serve/`，要求 GLIBC ≥ 2.29。
-- **面板一键下载**：传输模式选 `iroh` / `mesh` 后，设置区出现「iroh 程序下载」——平台下拉默认识别当前系统（5 种平台），点下载即由服务端三源竞速（AtomGit / Gitee / GitHub，实测 0.43s / 3.78s / GitHub 60s 超时）、三源 sha256 交叉验证一致才落盘到 `var/iroh/`，下载后 `resolveIrohBinary` 自动探测启用，无需手填路径。单源 20s 超时、64MB 上限；失败只回固定码，不回显宿主路径。
+- **iroh 自动下载**：传输模式选 `iroh` / `mesh`（默认 iroh）保存时，若本机尚未安装 iroh-serve 就由服务端自动下载——平台下拉默认识别当前系统（5 种平台），三源竞速（AtomGit / Gitee / GitHub，实测 0.43s / 3.78s / GitHub 60s 超时）、三源 sha256 交叉验证一致才落盘到 `var/iroh/`，下载后 `resolveIrohBinary` 自动探测启用，无需手填路径。面板也保留手动下载按钮。单源 20s 超时、64MB 上限；失败只回固定码，不回显宿主路径。
 - **serve 端**：`transportMode: iroh`、`irohRole: serve`、`peerId`、`listenPort`、`allowedPeers`、`authToken`。启动后从 `GET /federation/iroh-ticket` 取 ticket，或看日志 `ticket ready`。
 - **dial 端**：`transportMode: iroh`、`irohRole: dial`、`irohTicket` 填上面 ticket、`allowedPeers`/`authToken` 一致、`irohLocalPort` 可留 0。
 - **relay**：`irohRelayMode: ap` 走 n0 亚太公共 relay（ticket 生成约 10s）；`custom` + `irohRelayUrl` 自建；留空用二进制默认。
@@ -154,7 +163,8 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **owner 令牌反查**（`test/owner-from-token.mjs`）：mock fetch 断言 Gitee param / GitHub Bearer 两种反查、反查失败短路不回显令牌、显式 owner 跳过请求。`configured` 只看 token+repo，不依赖反查结果。
 - **iroh 二进制下载**（`test/iroh-download.mjs`）：5 平台映射 / sha256 解析与文件名匹配 / 三源竞速（最快源胜出）/ 三源 sha 不一致拒绝（防投毒）/ 单源不可达降级 / 篡改与超限不落盘 / 下载后自动探测。真实网络实测 AtomGit 胜出（5.7MB，2s），落盘 sha256 与官方发布一致。
 - **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
-- **全量**：19 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / entry-slot / enhancements / file-transfer / git-rendezvous / hardening / iroh / iroh-download / mesh / owner-from-token / package-consistency / reconnect / reliability / rendezvous / room-store）。
+- **默认值与节点策略**（issue IL4IK4 / `test/peer-policy.mjs`）：端口留空或 0 取默认 43010、白名单空数组放行所有 peer、黑名单优先拒绝、`config` 回显新增 `blockedPeers`；面板去掉手填 `name`（默认取 `peerId`），顶部加联机规则说明、每个字段带【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标记。
+- **全量**：20 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

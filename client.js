@@ -29,29 +29,32 @@ window.__ModuleLoader__.load({
         filePath: 'Local file path', fileSend: 'Send file', fileEmpty: 'No received files.',
         fileFrom: 'from', fileDownload: 'Download', fileRemove: 'Delete', fileSent: 'sent',
         tabSettings: 'Settings', settingsHint: 'Only required fields are listed. Auto-detected values need no entry.',
+        settingsRules: 'Linking rules — UNIQUE per node: node ID. MATCH on both ends: shared token, transport mode, rendezvous backend, network/room code, Git platform and repo. LOCAL ONLY: listen port and peer lists (port just needs to be free on this machine).',
         settingsAuto: 'Auto-detected', settingsFrom: 'source', settingsSet: 'set', settingsUnset: 'not set',
         settingsSave: 'Save', settingsSaved: 'Saved — reloading plugin…', settingsSaving: 'Saving…',
         settingsNoEditor: 'Settings cannot be saved in this profile (no config editor).',
         fPeerId: 'Node ID', fListenPort: 'Listen port', fListenHost: 'Bind address',
         fTransport: 'Transport', fAuthToken: 'Shared token', fAllowedPeers: 'Allowed peers (comma-separated)',
+        fBlockedPeers: 'Blocked peers (comma-separated)',
         fRendezvousBackend: 'Rendezvous', fRendezvousUrl: 'Rendezvous URL', fRendezvousToken: 'Rendezvous token',
         fGitPlatform: 'Git platform', fGitOwner: 'Git owner', fGitRepo: 'Git repo',
         fHostId: 'Host ID', fGitToken: 'Git token', fIrohBinary: 'iroh binary', fIrohTicket: 'iroh ticket',
         fModel: 'Default model', fName: 'Display name', fSecretHint: 'leave blank to keep current',
         // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
-        hPeerId: 'Unique ID of this node in the federation (must differ from peers).',
+        hPeerId: '[UNIQUE] Node ID of this host; must differ from every peer.',
         hName: 'Display name shown to peer nodes.', dName: 'DSH',
-        hListenPort: 'Local TCP port for federation daemon. 0 = auto-pick.', dListenPort: '0',
+        hListenPort: '[LOCAL ONLY] Local TCP port. Leave blank or 0 = default 43010; only needs to be free on this machine.', dListenPort: '43010',
         hListenHost: 'Bind address. 127.0.0.1 = local only; 0.0.0.0 = all interfaces.',
-        hTransport: 'Transport mode: direct (TCP), iroh (P2P tunnel), mesh (full mesh).',
-        hAllowedPeers: 'Comma-separated node IDs allowed to dispatch tasks; empty = deny all.',
-        hAuthToken: 'Shared secret; both nodes must match. Leave blank to keep.',
-        hRendezvousBackend: 'How nodes discover each other: http service or private git repo.',
+        hTransport: '[MATCH BOTH] Transport mode: direct (TCP), iroh (P2P tunnel), mesh (full mesh).',
+        hAllowedPeers: '[LOCAL ONLY] Peer IDs allowed to dispatch tasks; empty = accept all (unless blocked).',
+        hBlockedPeers: '[LOCAL ONLY] Peer IDs to reject; takes precedence over the allow list.',
+        hAuthToken: '[MATCH BOTH] Shared secret; both nodes must match exactly. Leave blank to keep.',
+        hRendezvousBackend: '[MATCH BOTH] How nodes discover each other: http service or private git repo.',
         hRendezvousUrl: 'Base URL of the http rendezvous service.',
-        hRendezvousToken: 'Token for the http rendezvous service. Leave blank to keep.',
-        hGitPlatform: 'Hosting platform of the private repo used for ticket exchange.',
+        hRendezvousToken: '[MATCH BOTH] Token for the http rendezvous service; both nodes must match. Leave blank to keep.',
+        hGitPlatform: '[MATCH BOTH] Hosting platform of the private repo used for ticket exchange.',
         hGitRepo: 'Fixed private repo name for ticket exchange (not editable).',
-        hGitToken: 'Paste the Git access token; leave blank to keep current. May also come from env or a token file.',
+        hGitToken: '[LOCAL CREDENTIAL] Each host uses its own Git token; both only need access to the same private repo. Leave blank to keep.',
         hHostId: 'Hardware-derived host identity; used to name the ticket file.',
         hIrohBinary: 'iroh executable; auto-detected from PATH.',
         irohDownload: 'iroh binary download',
@@ -74,30 +77,33 @@ window.__ModuleLoader__.load({
         tabFile: '文件', fileHint: '发本机文件给对端；收到的文件保存在 fileTransferDir。',
         filePath: '本机文件路径', fileSend: '发送文件', fileEmpty: '暂无收到的文件。',
         fileFrom: '来自', fileDownload: '下载', fileRemove: '删除', fileSent: '已发送',
-        tabSettings: '设置', settingsHint: '只列出必须手填的项；能自动获取的无需填写。',
+        tabSettings: '设置', settingsHint: '只列出必要的项；能自动获取的无需填写。',
+        settingsRules: '联机规则 —— 每台主机必须不同：节点 ID。互相通信的两端必须一致：共享密钥、传输模式、会合方式、房间码/网络、Git 平台与仓库。本机设置即可：监听端口和节点名单（端口只要本机不冲突）。',
         settingsAuto: '自动获取', settingsFrom: '来源', settingsSet: '已设置', settingsUnset: '未设置',
         settingsSave: '保存', settingsSaved: '已保存，正在重载插件…', settingsSaving: '保存中…',
         settingsNoEditor: '当前环境无法保存设置（无配置编辑器）。',
         fPeerId: '节点 ID', fListenPort: '监听端口', fListenHost: '绑定地址',
         fTransport: '传输模式', fAuthToken: '共享密钥', fAllowedPeers: '节点白名单（逗号分隔）',
+        fBlockedPeers: '节点黑名单（逗号分隔）',
         fRendezvousBackend: '会合方式', fRendezvousUrl: '会合服务地址', fRendezvousToken: '会合令牌',
         fGitPlatform: 'Git 平台', fGitOwner: 'Git 所有者', fGitRepo: 'Git 仓库',
         fHostId: '主机 ID', fGitToken: 'Git 令牌', fIrohBinary: 'iroh 程序', fIrohTicket: 'iroh ticket',
         fModel: '默认模型', fName: '显示名称', fSecretHint: '留空表示保持不变',
         // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
-        hPeerId: '本节点在联邦中的唯一 ID（需与对端不同）。',
+        hPeerId: '【每台唯一】本主机的节点 ID，必须与其它节点都不同。',
         hName: '对端节点看到的显示名称。', dName: 'DSH',
-        hListenPort: '联邦 daemon 监听的本地 TCP 端口，0 = 自动分配。', dListenPort: '0',
+        hListenPort: '【本机设置】联邦 daemon 的本地 TCP 端口；留空或 0 = 默认 43010（非常用端口）。同机多实例需各自不同。', dListenPort: '43010',
         hListenHost: '绑定地址。127.0.0.1 = 仅本机；0.0.0.0 = 所有网卡。',
-        hTransport: '传输模式：direct（TCP）/ iroh（P2P 隧道）/ mesh（全互联）。',
-        hAllowedPeers: '允许派活的对端节点 ID，逗号分隔；留空 = 拒绝所有。',
-        hAuthToken: '共享密钥，两端必须一致；留空表示保持不变。',
-        hRendezvousBackend: '节点互相发现的方式：http 服务或私有 Git 仓库。',
+        hTransport: '【两端一致】传输模式：direct（TCP）/ iroh（P2P 隧道）/ mesh（全互联）。互相通信的节点用同一模式。',
+        hAllowedPeers: '【本机设置】允许派活的对端节点 ID，逗号分隔；留空 = 接收所有（黑名单仍生效）。',
+        hBlockedPeers: '【本机设置】拒绝连接的节点 ID，逗号分隔；优先于白名单。',
+        hAuthToken: '【两端一致】共享密钥，互相通信的节点必须完全相同；留空表示保持不变。',
+        hRendezvousBackend: '【两端一致】节点互相发现的方式：两端都用 git 或都用 http。',
         hRendezvousUrl: 'http 会合服务的地址。',
-        hRendezvousToken: 'http 会合服务的令牌；留空表示保持不变。',
-        hGitPlatform: '交换 ticket 所用私有仓库的托管平台。',
+        hRendezvousToken: '【两端一致】http 会合服务的令牌，两端必须相同；留空表示保持不变。',
+        hGitPlatform: '【两端一致】交换 ticket 所用私有仓库的托管平台，两端必须相同。',
         hGitRepo: '交换 ticket 用的固定私有仓库名（不可修改）。',
-        hGitToken: '粘贴 Git 访问令牌；留空表示维持原值。也可从环境变量或令牌文件获取。',
+        hGitToken: '【本机凭据】每台主机用自己的 Git 令牌，只需能读写同一个私有仓库；留空表示维持原值。',
         hHostId: '硬件派生的主机身份，用于命名 ticket 文件。',
         hIrohBinary: 'iroh 可执行程序，从 PATH 自动探测。',
         irohDownload: 'iroh 程序下载',
@@ -403,7 +409,22 @@ window.__ModuleLoader__.load({
           else if (typeof body.allowedPeers === 'string') {
             body.allowedPeers = body.allowedPeers.split(/[,，\s]+/).filter(Boolean)
           }
+          if (Array.isArray(body.blockedPeers)) body.blockedPeers = body.blockedPeers
+          else if (typeof body.blockedPeers === 'string') {
+            body.blockedPeers = body.blockedPeers.split(/[,，\s]+/).filter(Boolean)
+          }
           try {
+            // iroh/mesh 模式且本机尚未装 iroh 二进制时，保存即自动下载，不再要求手点下载按钮。
+            // transportMode 缺省按面板默认 iroh 处理（与服务端默认值一致）。
+            const chosenMode = body.transportMode || 'iroh'
+            if ((chosenMode === 'iroh' || chosenMode === 'mesh') && !cfg?.irohDownload?.installed) {
+              setCfgOut({ ok: true, text: t.irohDownloading })
+              const down = await getJSON('/federation/iroh/download', {})
+              if (!down.ok) {
+                setCfgOut({ ok: false, text: down.code || 'download-failed' })
+                return
+              }
+            }
             const d = await getJSON('/federation/config/save', body)
             if (d.ok) {
               setCfgOut({ ok: true, text: t.settingsSaved })
@@ -575,6 +596,7 @@ window.__ModuleLoader__.load({
           ),
           tab === 'settings' && h('div', null,
             h('div', { className: 'dsh-fed-muted' }, t.settingsHint),
+            h('div', { className: 'dsh-fed-muted', style: { marginTop: 6, lineHeight: 1.6 } }, t.settingsRules),
             !cfg
               ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.off)
               : h('div', { style: { marginTop: 8 } },
@@ -595,18 +617,11 @@ window.__ModuleLoader__.load({
                     'aria-label': t.fPeerId, onChange: e => setCfgField('peerId', e.target.value),
                   })),
                 h('div', { className: 'dsh-fed-field' },
-                  h('label', null, t.fName),
-                  hintEl(t.hName),
-                  h('input', {
-                    className: 'dsh-fed-input', value: cfgDraft.name ?? '', placeholder: 'DSH',
-                    'aria-label': t.fName, onChange: e => setCfgField('name', e.target.value),
-                  })),
-                h('div', { className: 'dsh-fed-field' },
                   h('label', null, t.fListenPort),
                   hintEl(t.hListenPort),
                   h('input', {
                     className: 'dsh-fed-input', type: 'number', min: 0, max: 65535,
-                    value: cfgDraft.listenPort ?? 0, placeholder: '0',
+                    value: cfgDraft.listenPort || '', placeholder: t.dListenPort,
                     'aria-label': t.fListenPort,
                     onChange: e => setCfgField('listenPort', Number(e.target.value)),
                   })),
@@ -621,7 +636,7 @@ window.__ModuleLoader__.load({
                   h('label', null, t.fTransport),
                   hintEl(t.hTransport),
                   h('select', {
-                    value: cfgDraft.transportMode ?? 'direct',
+                    value: cfgDraft.transportMode ?? 'iroh',
                     'aria-label': t.fTransport,
                     onChange: e => setCfgField('transportMode', e.target.value),
                   }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
@@ -660,6 +675,15 @@ window.__ModuleLoader__.load({
                     onChange: e => setCfgField('allowedPeers', e.target.value),
                   })),
                 h('div', { className: 'dsh-fed-field' },
+                  h('label', null, `${t.fBlockedPeers}`),
+                  hintEl(t.hBlockedPeers),
+                  h('input', {
+                    className: 'dsh-fed-input',
+                    value: Array.isArray(cfgDraft.blockedPeers) ? cfgDraft.blockedPeers.join(', ') : (cfgDraft.blockedPeers ?? ''),
+                    'aria-label': t.fBlockedPeers,
+                    onChange: e => setCfgField('blockedPeers', e.target.value),
+                  })),
+                h('div', { className: 'dsh-fed-field' },
                   h('label', null, `${t.fAuthToken}（${t.fSecretHint}）`),
                   hintEl(t.hAuthToken),
                   h('input', {
@@ -672,7 +696,7 @@ window.__ModuleLoader__.load({
                   h('label', null, t.fRendezvousBackend),
                   hintEl(t.hRendezvousBackend),
                   h('select', {
-                    value: cfgDraft.rendezvousBackend ?? 'http',
+                    value: cfgDraft.rendezvousBackend ?? 'git',
                     'aria-label': t.fRendezvousBackend,
                     onChange: e => setCfgField('rendezvousBackend', e.target.value),
                   }, ['http', 'git'].map(m => h('option', { key: m, value: m }, m)))),

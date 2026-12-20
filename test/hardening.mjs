@@ -197,7 +197,7 @@ async function testOfflineQueue() {
 // ── 5. 诊断端点 ──
 async function testDiagnostics() {
   await withInstances([
-    { peerId: 'A', name: 'A', listenPort: 39142, listenHost: '127.0.0.1', allowedPeers: ['B'],
+    { peerId: 'A', name: 'A', listenPort: 39142, listenHost: '127.0.0.1', transportMode: 'direct', allowedPeers: ['B'],
       auditLogDir: makeDir(), invokeStoreDir: makeDir() },
   ], async ([{ routes }]) => {
     const d = await call(routes, '/federation/diagnostics')
@@ -212,7 +212,7 @@ async function testDiagnostics() {
   })
   // 错误配置：非回环监听无 authToken → error
   await withInstances([
-    { peerId: 'C', name: 'C', listenPort: 39143, listenHost: '0.0.0.0', allowedPeers: ['X'] },
+    { peerId: 'C', name: 'C', listenPort: 39143, listenHost: '0.0.0.0', transportMode: 'direct', allowedPeers: ['X'] },
   ], async ([{ routes }]) => {
     const d = await call(routes, '/federation/diagnostics')
     assert.equal(d.healthy, false)
@@ -235,7 +235,7 @@ async function testCLI() {
     webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
   }
   apply(ctx, {
-    peerId: 'A', name: 'A', listenPort: 39145, listenHost: '127.0.0.1',
+    peerId: 'A', name: 'A', listenPort: 39145, listenHost: '127.0.0.1', transportMode: 'direct',
     allowedPeers: ['B'], auditLogDir: makeDir(), invokeStoreDir: makeDir(),
   })
   await sleep(200)

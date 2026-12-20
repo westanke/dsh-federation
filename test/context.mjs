@@ -127,10 +127,10 @@ async function testRest() {
   const dispA = []; const dispB = []
   const ctxA = makeCtx(tracesA, dispA); const ctxB = makeCtx(tracesB, dispB)
   apply(ctxA, {
-    peerId: 'A', name: 'A', listenPort: 39151, listenHost: '127.0.0.1', allowedPeers: ['B'],
+    peerId: 'A', name: 'A', listenPort: 39151, listenHost: '127.0.0.1', transportMode: 'direct', allowedPeers: ['B'],
   })
   apply(ctxB, {
-    peerId: 'B', name: 'B', listenPort: 39152, listenHost: '127.0.0.1', allowedPeers: ['A'],
+    peerId: 'B', name: 'B', listenPort: 39152, listenHost: '127.0.0.1', transportMode: 'direct', allowedPeers: ['A'],
     dialHost: '127.0.0.1', dialPort: 39151,
   })
   await sleep(250)

@@ -10,13 +10,13 @@ Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change
 - id: federation-panel
   config:
     peerId: peer-a          # unique local identity
-    name: DSH-A
-    listenPort: 43010       # local TCP listen port
+    listenPort: 43010       # local TCP listen port; blank or 0 = default 43010 (non-common port)
     listenHost: '127.0.0.1' # bind address; 0.0.0.0 for cross-subnet
-    allowedPeers: [peer-b]  # remote whitelist (empty = reject all)
+    allowedPeers: [peer-b]  # peers allowed to dispatch; empty = accept all (blocklist still applies)
+    blockedPeers: []        # peers to reject; takes precedence over the allow list
     dialHost: ''            # active dial target (one side is enough)
     dialPort: 0
-    transportMode: direct   # direct | iroh | mesh
+    transportMode: iroh     # direct | iroh | mesh; default iroh
     authToken: ''           # required for direct on non-loopback / iroh
     provider: deepseek-official
     model: deepseek-flash
@@ -33,9 +33,18 @@ Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change
     fileTransferChunkBytes: 24576        # 24KB per chunk (32KB base64, under the 64KB frame cap)
 ```
 
-Enabled only when both `peerId` and `listenPort` are set; otherwise the panel shows "not enabled". Give each side a different `peerId`/`listenPort`, list each other in `allowedPeers`, and set `dialHost/dialPort` on one side. Auth is via `authToken`: required for `direct` on non-loopback listens and for `iroh`.
+Only `peerId` is required to enable the federation daemon — `listenPort` falls back to 43010 when blank or 0. Otherwise the panel shows "not enabled".
 
-The panel "Settings" tab lists only hand-filled fields (peer ID / port / bind host / transport mode / whitelist / shared secret / rendezvous mode). With `rendezvousBackend: git`, the Git platform dropdown and the Git token paste field sit side by side (the token may also come from an env var / token file; empty means keep the current value). Auto-derivable items — `hostId`, `irohBinary`, `irohTicket`, default model — are read-only with their source, not in the form; secret inputs are password fields that only report "set or not" (no plaintext); empty means keep the current value. The Save button is pinned at the top of the settings section (no scrolling to the bottom); it writes back to the profile patch via `configEditor` and triggers a reload, and gives an explicit message instead of silently disabling when no config editor is available.
+**Linking rules (the panel shows the same plain-language summary at the top of Settings):**
+
+- **UNIQUE per host**: `peerId` (node identity); `name` is no longer hand-filled and defaults to `peerId`.
+- **MATCH on both ends**: `authToken`, `transportMode`, `rendezvousBackend`, `rendezvousNetwork` (room/network code), `rendezvousToken`, `gitPlatform` and the Git repository.
+- **LOCAL ONLY**: `listenPort` (different per instance on one host, may be the same on different hosts), `allowedPeers` / `blockedPeers`, `listenHost`.
+- **LOCAL CREDENTIAL**: each host uses its own `gitToken`, as long as it can read/write the same private repo.
+
+For `direct`, set `dialHost/dialPort` on one side. Auth is via `authToken`: required for `direct` on non-loopback listens and for `iroh`.
+
+The panel "Settings" tab lists only the necessary fields (peer ID / port / bind host / transport mode / allow list / block list / shared secret / rendezvous mode); port, transport mode and rendezvous backend all have defaults. With `rendezvousBackend: git` (the default), the Git platform dropdown and the Git token paste field sit side by side (the token may also come from an env var / token file; empty means keep the current value). Each field hint is prefixed with `[UNIQUE]` / `[MATCH BOTH]` / `[LOCAL ONLY]` / `[LOCAL CREDENTIAL]`, and the full linking rules are shown at the top. Auto-derivable items — `hostId`, `irohBinary`, `irohTicket`, default model — are read-only with their source, not in the form; secret inputs are password fields that only report "set or not" (no plaintext); empty means keep the current value. Saving with iroh/mesh selected and no iroh-serve installed triggers the download automatically — no separate button press needed. The Save button is pinned at the top of the settings section (no scrolling to the bottom); it writes back to the profile patch via `configEditor` and triggers a reload, and gives an explicit message instead of silently disabling when no config editor is available.
 
 ## REST endpoints
 
@@ -99,7 +108,7 @@ All endpoints are same-origin under `/federation/`.
 iroh-serve is a pure TCP tunnel — it only moves bytes and never touches federation NDJSON; only the transport layer swaps.
 
 - **Binary**: set `irohBinary` or env `IROH_SERVE_BIN` to `iroh-serve`. The prebuilt linux-amd64 under `artifacts/iroh-serve/` needs GLIBC ≥ 2.29.
-- **One-click panel download**: once transport mode is `iroh` / `mesh`, the settings section shows "iroh binary download" — a platform dropdown pre-selected to the current OS (5 platforms). Download triggers a server-side race across AtomGit / Gitee / GitHub (measured 0.43s / 3.78s / GitHub 60s timeout); sha256 is cross-verified across all three mirrors before saving to `var/iroh/`. `resolveIrohBinary` then auto-detects it — no manual path entry. Per-source 20s timeout, 64MB cap; failures return fixed codes only, never host paths.
+- **Automatic iroh download**: with transport mode `iroh` / `mesh` (the default is iroh), saving triggers a server-side download when iroh-serve is not installed — a platform dropdown pre-selected to the current OS (5 platforms), a race across AtomGit / Gitee / GitHub (measured 0.43s / 3.78s / GitHub 60s timeout), sha256 cross-verified across all three mirrors before saving to `var/iroh/`. `resolveIrohBinary` then auto-detects it — no manual path entry. A manual download button remains in the panel. Per-source 20s timeout, 64MB cap; failures return fixed codes only, never host paths.
 - **serve side**: `transportMode: iroh`, `irohRole: serve`, `peerId`, `listenPort`, `allowedPeers`, `authToken`. Get `ticket` from `GET /federation/iroh-ticket` or the `ticket ready` log line.
 - **dial side**: `transportMode: iroh`, `irohRole: dial`, `irohTicket` = that ticket, same `allowedPeers`/`authToken`; `irohLocalPort` may stay 0.
 - **relay**: `irohRelayMode: ap` for the n0 Asia-Pacific public relay (ticket generation ≈10s); `custom` + `irohRelayUrl` for self-hosted; leave empty for the binary default.
@@ -154,7 +163,8 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Owner-from-token** (`test/owner-from-token.mjs`): mock fetch asserts Gitee param / GitHub Bearer resolution, failure short-circuit without echoing the token, and skipping the request when an explicit owner is given. `configured` depends only on token+repo, not on resolution.
 - **Settings fields simplified** (issue IL4H07): removed the hand-filled Git owner, fixed the repo name read-only; every editable field gains a usage hint and a default-value placeholder. `engines.dsh` widened to `>=0.3.0-rc.1 <0.4.0` (compatible with 0.3.0-rc.1 onward).
 - **iroh binary download** (`test/iroh-download.mjs`): 5 platform mappings / sha256 parsing and filename match / three-mirror race (fastest wins) / reject disagreeing sha256 across mirrors (anti-poisoning) / degrade when one mirror is down / tampered or oversized payloads never saved / auto-detection after save. Real-network run: AtomGit won (5.7MB, 2s), saved sha256 matches the official release.
-- **Full suite**: 19 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, entry-slot, enhancements, file-transfer, git-rendezvous, hardening, iroh, iroh-download, mesh, owner-from-token, package-consistency, reconnect, reliability, rendezvous, room-store).
+- **Defaults & peer policy** (issue IL4IK4 / `test/peer-policy.mjs`): blank or 0 port falls back to 43010, an empty allow list accepts all peers, the block list takes precedence, and `config` echoes the new `blockedPeers`. The hand-filled `name` field is gone (defaults to `peerId`); the panel shows the linking rules at the top and tags every field with `[UNIQUE]` / `[MATCH BOTH]` / `[LOCAL ONLY]` / `[LOCAL CREDENTIAL]`.
+- **Full suite**: 20 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, entry-slot, file-transfer, git-rendezvous, hardening, iroh, iroh-download, mesh, owner-from-token, package-consistency, peer-policy, reconnect, reliability, rendezvous, room-store).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History

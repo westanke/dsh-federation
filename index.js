@@ -40,6 +40,9 @@ export const inject = ['webServer', 'agentLoop']
  * 由下面的 apply 自己校验（缺 peerId/listenPort 就显式不启用）。
  */
 
+// 面板留空或填 0 时使用的默认监听端口：高位非常用端口，避开常见服务（issue IL4IK4）。
+const DEFAULT_LISTEN_PORT = 43010
+
 const json = (res, code, body) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   res.end(JSON.stringify(body))
@@ -73,6 +76,8 @@ const EDITABLE_CONFIG = {
   authToken: v => typeof v === 'string' && v.length <= 256,
   allowedPeers: v => Array.isArray(v) && v.length <= 64
     && v.every(x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(x)),
+  blockedPeers: v => Array.isArray(v) && v.length <= 64
+    && v.every(x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(x)),
   rendezvousBackend: v => ['http', 'git'].includes(v),
   rendezvousUrl: v => typeof v === 'string' && v.length <= 512,
   rendezvousNetwork: v => typeof v === 'string' && v.length <= 128,
@@ -85,10 +90,13 @@ const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken', 'gitToken']
 export function apply(ctx, config = {}) {
   const startedAtMs = Date.now()
   const peerId = typeof config.peerId === 'string' && config.peerId ? config.peerId : ''
-  const listenPort = Number(config.listenPort) || 0
-  const name = typeof config.name === 'string' && config.name ? config.name : 'DSH'
-  const mode = config.transportMode === 'iroh' ? 'iroh'
-    : config.transportMode === 'mesh' ? 'mesh' : 'direct'
+  const listenPort = Number(config.listenPort) || DEFAULT_LISTEN_PORT
+  // 显示名称默认取节点 ID，不再要求用户填第二个名字（面板已移除该字段）。
+  const name = typeof config.name === 'string' && config.name ? config.name : (peerId || 'DSH')
+  // 默认 iroh（用户 2026-12-20 定）：显式 direct/mesh 才走其它模式；旧配置没写该字段的
+  // 会切到 iroh，二进制缺失时由面板保存流程自动下载（见 client.js saveConfig）。
+  const mode = config.transportMode === 'direct' ? 'direct'
+    : config.transportMode === 'mesh' ? 'mesh' : 'iroh'
   const authToken = typeof config.authToken === 'string' ? config.authToken : ''
   const listenHost = typeof config.listenHost === 'string' && config.listenHost ? config.listenHost : '127.0.0.1'
   const irohRole = config.irohRole === 'dial' ? 'dial' : 'serve'
@@ -104,8 +112,8 @@ export function apply(ctx, config = {}) {
   const rendezvousTtlMs = Number(config.rendezvousTtlMs) || 60000
   const rendezvousPollMs = Number(config.rendezvousPollMs) || 1500
   const rendezvousWaitMs = Number(config.rendezvousWaitMs) || 120000
-  // rendezvousBackend: http（默认，常驻会合服务）| git（私有仓库交换）
-  const rendezvousBackend = config.rendezvousBackend === 'git' ? 'git' : 'http'
+  // rendezvousBackend: 默认 git（私有仓库交换，用户 2026-12-20 定）| http（常驻会合服务）。
+  const rendezvousBackend = config.rendezvousBackend === 'http' ? 'http' : 'git'
   const gitPlatform = config.gitPlatform === 'github' ? 'github'
     : config.gitPlatform === 'atomgit' ? 'atomgit' : 'gitee'
   // gitOwner 不再手填：由 GitRendezvousClient 从令牌反查（/user 端点返回 login）。
@@ -156,8 +164,11 @@ export function apply(ctx, config = {}) {
     model: typeof config.model === 'string' ? config.model.trim() : '',
     reasoningEffort: typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '',
   }
-  // allowedPeers 是显式白名单（空数组 = 拒绝所有 peer），不隐式放行。
+  // allowedPeers 非空 = 白名单；留空 = 接收所有 peer，再按 blockedPeers 黑名单排除（issue IL4IK4）。
   const allowedPeers = Array.isArray(config.allowedPeers) ? config.allowedPeers : []
+  const blockedPeers = Array.isArray(config.blockedPeers) ? config.blockedPeers : []
+  const isPeerAllowed = id => !blockedPeers.includes(id)
+    && (allowedPeers.length === 0 || allowedPeers.includes(id))
 
   // 配置面板路由独立于 daemon 就绪：未配置 peerId 时也必须能读、能写，
   // 否则「配置入口」与「daemon 已就绪」互相依赖，用户无法从零启用（issue IL4GLZ）。
@@ -170,6 +181,7 @@ export function apply(ctx, config = {}) {
         const editable = {
           peerId, name, listenPort, listenHost, transportMode: mode,
           allowedPeers,
+          blockedPeers,
           rendezvousBackend, rendezvousUrl, rendezvousNetwork,
           gitPlatform,
         }
@@ -272,12 +284,12 @@ export function apply(ctx, config = {}) {
   }, 'federation.config')
 
   if (!peerId || !ready) {
-    ctx.logger?.warn?.('[federation] peerId/listenPort 未配置，协同 daemon 未启用')
+    ctx.logger?.warn?.('[federation] peerId 未配置，协同 daemon 未启用（listenPort 留空已默认 43010）')
     return
   }
 
   const shared = {
-    peerId, allowedPeers, authToken, audit,
+    peerId, allowedPeers, blockedPeers, authToken, audit,
     logger: msg => ctx.logger?.info?.(msg),
   }
   let meshManager
@@ -385,7 +397,7 @@ export function apply(ctx, config = {}) {
     dir: config.fileTransferDir === undefined ? 'federation-files' : config.fileTransferDir,
     maxFileBytes: Number(config.fileTransferMaxBytes) || FILE_MAX_BYTES,
     chunkBytes: Number(config.fileTransferChunkBytes) || FILE_CHUNK_BYTES,
-    isPeerAllowed: id => allowedPeers.includes(id),
+    isPeerAllowed,
     audit,
     logger: msg => ctx.logger?.info?.(msg),
   })
@@ -395,7 +407,7 @@ export function apply(ctx, config = {}) {
     transport,
     executor,
     fileTransfer,
-    isPeerAllowed: id => allowedPeers.includes(id),
+    isPeerAllowed,
     audit,
     queueOffline: config.queueOffline === true,
     peerCapabilities: (config.peerCapabilities && typeof config.peerCapabilities === 'object')
@@ -752,9 +764,10 @@ export function apply(ctx, config = {}) {
           peerId ? `peerId=${peerId}` : '未配置 peerId，daemon 不会启用', '配置 peerId')
         add('listenPort', listenPort ? 'ok' : 'error',
           listenPort ? `listenPort=${listenPort}` : '未配置监听端口', '配置 listenPort（非 0）')
-        add('allowedPeers', allowedPeers.length ? 'ok' : 'warn',
-          allowedPeers.length ? `白名单 ${allowedPeers.length} 个 peer` : '白名单为空，将拒绝所有 peer',
-          allowedPeers.length ? undefined : '在 allowedPeers 列出对端 peerId')
+        add('allowedPeers', 'ok',
+          allowedPeers.length
+            ? `白名单 ${allowedPeers.length} 个 peer（其余拒绝）`
+            : `接收所有 peer${blockedPeers.length ? `，黑名单 ${blockedPeers.length} 个` : ''}`)
         add('transport', 'ok', `transportMode=${mode}${mode === 'iroh' ? `:${irohRole}` : ''}`)
         if (mode === 'direct' && listenHost !== '127.0.0.1') {
           add('authToken', authToken ? 'ok' : 'error',
