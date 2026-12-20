@@ -145,13 +145,103 @@ export function apply(ctx, config = {}) {
   const ready = mode === 'direct' ? !!listenPort
     : mode === 'mesh' ? meshReady
       : (irohRole === 'dial' ? (!!irohTicket || dialCanDiscover) : !!listenPort)
+
+  // 运行时可调的默认模型 + 白名单上移到早退之前：配置面板需要展示两者，
+  // 故 config 路由及其依赖不能出现在「daemon 已就绪」之后（issue IL4GLZ）。
+  const runtimeModel = {
+    provider: typeof config.provider === 'string' ? config.provider.trim() : '',
+    model: typeof config.model === 'string' ? config.model.trim() : '',
+    reasoningEffort: typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '',
+  }
+  // allowedPeers 是显式白名单（空数组 = 拒绝所有 peer），不隐式放行。
+  const allowedPeers = Array.isArray(config.allowedPeers) ? config.allowedPeers : []
+
+  // 配置面板路由独立于 daemon 就绪：未配置 peerId 时也必须能读、能写，
+  // 否则「配置入口」与「daemon 已就绪」互相依赖，用户无法从零启用（issue IL4GLZ）。
+  ctx.effect(() => {
+    // 设置面板读：返回可编辑字段的当前值（密钥只回布尔 configured，绝不回明文），
+    // 以及自动获取项的来源说明 —— 面板据此显示「已自动获取，无需手填」。
+    const offConfigGet = ctx.webServer.register({
+      kind: 'exact', path: '/federation/config',
+      handler: (_req, res) => {
+        const editable = {
+          peerId, name, listenPort, listenHost, transportMode: mode,
+          allowedPeers,
+          rendezvousBackend, rendezvousUrl, rendezvousNetwork,
+          gitPlatform, gitOwner, gitRepo,
+        }
+        const secrets = {
+          authToken: !!authToken,
+          rendezvousToken: !!rendezvousToken,
+        }
+        const auto = {
+          hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
+          gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source },
+          irohBinary: { value: resolveIrohBinary(irohBinary), source: irohBinary ? 'config' : 'auto' },
+          irohTicket: { configured: !!irohTicket, source: irohTicket ? 'config' : (dialCanDiscover ? 'rendezvous' : '') },
+          model: { provider: runtimeModel.provider || '宿主默认', model: runtimeModel.model || '宿主默认' },
+        }
+        json(res, 200, {
+          available: true,
+          writable: !!ctx.get?.('configEditor'),
+          editable, secrets, auto,
+          fields: Object.fromEntries(Object.keys(EDITABLE_CONFIG).map(k => [k, {
+            type: SECRET_CONFIG_KEYS.includes(k) ? 'secret' : (Array.isArray(editable[k]) ? 'list' : typeof editable[k]),
+          }])),
+          note: '密钥只回是否已设置，不回明文；留空表示维持原值。自动获取项无需手填。',
+        })
+      },
+    })
+
+    // 设置面板写：白名单字段 + 逐项校验，经 configEditor 写回 profile patch。
+    // 普通字段改动会让 Loader 重启插件 → daemon 用新配置重建（无需重启内核）。
+    // 无 configEditor（如独立测试环境）时明确拒绝，不谎称已保存。
+    const offConfigPost = ctx.webServer.register({
+      kind: 'exact', path: '/federation/config/save',
+      handler: async (req, res) => {
+        let body
+        try { body = await readBody(req) }
+        catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          json(res, 400, { ok: false, code: 'invalid-params' }); return
+        }
+        // 未知字段一律拒绝，防止把自动获取项或任意结构写进 patch。
+        const keys = Object.keys(body)
+        if (!keys.length || keys.some(k => !Object.hasOwn(EDITABLE_CONFIG, k))) {
+          json(res, 400, { ok: false, code: 'invalid-params' }); return
+        }
+        for (const k of keys) {
+          // 密钥留空 = 维持原值，不写回；其它字段逐项校验。
+          if (SECRET_CONFIG_KEYS.includes(k) && body[k] === '') continue
+          if (!EDITABLE_CONFIG[k](body[k])) {
+            json(res, 400, { ok: false, code: 'invalid-params', field: k }); return
+          }
+        }
+        const editor = ctx.get?.('configEditor')
+        if (!editor?.edit) {
+          json(res, 200, { ok: false, code: 'config-editor-unavailable' }); return
+        }
+        try {
+          const updates = Object.fromEntries(
+            keys.filter(k => !(SECRET_CONFIG_KEYS.includes(k) && body[k] === ''))
+              .map(k => [k, body[k]]))
+          // 基于 current 合并（而非 apply 收到的 config），保留 patch 里其它层/其它字段，
+          // 并交给 configEditor 做校验、序列化与失败回滚。
+          await editor.edit(ctx.fiber?.entry, current => ({ ...current, ...updates }))
+          json(res, 200, { ok: true, restarting: true })
+        } catch {
+          json(res, 200, { ok: false, code: 'config-save-failed' })
+        }
+      },
+    })
+    return () => { offConfigGet(); offConfigPost() }
+  }, 'federation.config')
+
   if (!peerId || !ready) {
     ctx.logger?.warn?.('[federation] peerId/listenPort 未配置，协同 daemon 未启用')
     return
   }
 
-  // allowedPeers 是显式白名单（空数组 = 拒绝所有 peer），不隐式放行。
-  const allowedPeers = Array.isArray(config.allowedPeers) ? config.allowedPeers : []
   const shared = {
     peerId, allowedPeers, authToken, audit,
     logger: msg => ctx.logger?.info?.(msg),
@@ -220,12 +310,6 @@ export function apply(ctx, config = {}) {
           : {}),
       })
 
-  // 运行时可调的默认模型：配置给初值，REST /federation/model 可在不重载插件的情况下调整。
-  const runtimeModel = {
-    provider: typeof config.provider === 'string' ? config.provider.trim() : '',
-    model: typeof config.model === 'string' ? config.model.trim() : '',
-    reasoningEffort: typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '',
-  }
   const agentConfig = {
     ...(runtimeModel.provider ? { provider: runtimeModel.provider } : {}),
     ...(runtimeModel.model ? { model: runtimeModel.model } : {}),
@@ -608,82 +692,6 @@ export function apply(ctx, config = {}) {
       },
     })
 
-    // 设置面板读：返回可编辑字段的当前值（密钥只回布尔 configured，绝不回明文），
-    // 以及自动获取项的来源说明 —— 面板据此显示「已自动获取，无需手填」。
-    const offConfigGet = ctx.webServer.register({
-      kind: 'exact', path: '/federation/config',
-      handler: (_req, res) => {
-        const editable = {
-          peerId, name, listenPort, listenHost, transportMode: mode,
-          allowedPeers,
-          rendezvousBackend, rendezvousUrl, rendezvousNetwork,
-          gitPlatform, gitOwner, gitRepo,
-        }
-        const secrets = {
-          authToken: !!authToken,
-          rendezvousToken: !!rendezvousToken,
-        }
-        const auto = {
-          hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
-          gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source },
-          irohBinary: { value: resolveIrohBinary(irohBinary), source: irohBinary ? 'config' : 'auto' },
-          irohTicket: { configured: !!irohTicket, source: irohTicket ? 'config' : (dialCanDiscover ? 'rendezvous' : '') },
-          model: { provider: runtimeModel.provider || '宿主默认', model: runtimeModel.model || '宿主默认' },
-        }
-        json(res, 200, {
-          available: true,
-          writable: !!ctx.get?.('configEditor'),
-          editable, secrets, auto,
-          fields: Object.fromEntries(Object.keys(EDITABLE_CONFIG).map(k => [k, {
-            type: SECRET_CONFIG_KEYS.includes(k) ? 'secret' : (Array.isArray(editable[k]) ? 'list' : typeof editable[k]),
-          }])),
-          note: '密钥只回是否已设置，不回明文；留空表示维持原值。自动获取项无需手填。',
-        })
-      },
-    })
-
-    // 设置面板写：白名单字段 + 逐项校验，经 configEditor 写回 profile patch。
-    // 普通字段改动会让 Loader 重启插件 → daemon 用新配置重建（无需重启内核）。
-    // 无 configEditor（如独立测试环境）时明确拒绝，不谎称已保存。
-    const offConfigPost = ctx.webServer.register({
-      kind: 'exact', path: '/federation/config/save',
-      handler: async (req, res) => {
-        let body
-        try { body = await readBody(req) }
-        catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          json(res, 400, { ok: false, code: 'invalid-params' }); return
-        }
-        // 未知字段一律拒绝，防止把自动获取项或任意结构写进 patch。
-        const keys = Object.keys(body)
-        if (!keys.length || keys.some(k => !Object.hasOwn(EDITABLE_CONFIG, k))) {
-          json(res, 400, { ok: false, code: 'invalid-params' }); return
-        }
-        for (const k of keys) {
-          // 密钥留空 = 维持原值，不写回；其它字段逐项校验。
-          if (SECRET_CONFIG_KEYS.includes(k) && body[k] === '') continue
-          if (!EDITABLE_CONFIG[k](body[k])) {
-            json(res, 400, { ok: false, code: 'invalid-params', field: k }); return
-          }
-        }
-        const editor = ctx.get?.('configEditor')
-        if (!editor?.edit) {
-          json(res, 200, { ok: false, code: 'config-editor-unavailable' }); return
-        }
-        try {
-          const updates = Object.fromEntries(
-            keys.filter(k => !(SECRET_CONFIG_KEYS.includes(k) && body[k] === ''))
-              .map(k => [k, body[k]]))
-          // 基于 current 合并（而非 apply 收到的 config），保留 patch 里其它层/其它字段，
-          // 并交给 configEditor 做校验、序列化与失败回滚。
-          await editor.edit(ctx.fiber?.entry, current => ({ ...current, ...updates }))
-          json(res, 200, { ok: true, restarting: true })
-        } catch {
-          json(res, 200, { ok: false, code: 'config-save-failed' })
-        }
-      },
-    })
-
     // 安全审计：只记事实（拒绝的 hello / 畸形帧 / 派活拒绝 / 取消 / 超时）。
     const offAudit = ctx.webServer.register({
       kind: 'exact', path: '/federation/audit',
@@ -853,7 +861,6 @@ export function apply(ctx, config = {}) {
 
     return () => {
       offPeers(); offInvoke(); offCancel(); offHistory(); offBatch(); offStream(); offHealth()
-      offConfigGet(); offConfigPost()
       offAudit(); offDiagnostics(); offModel()
       offFileSend(); offFileList(); offFileDownload(); offFileCancel(); offFileRemove()
       offIroh(); offRoom(); offRoomSend(); offRoomMessages(); offRoomRooms()

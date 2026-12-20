@@ -146,6 +146,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **上下文与模型**（`test/context.mjs`）：会话续接 / 历史注入 / 运行时改默认 / 单次覆盖 / 诊断显示全部通过。
 - **文件传输**（`test/file-transfer.mjs`）：分片 / 校验 / 落盘 / REST 读写删 / 取消 / ACL 全部通过。
 - **设置面板**（`test/config-settings.mjs`）：配置端点白名单 / 非法值拒绝 / 密钥不回明文 / 自动来源只读展示 / configEditor 持久化 / client 只暴露必要字段全部通过。
+- **未配置死锁回归**（issue IL4GLZ）：未配置 `peerId` 时 `/federation/config` 仍返回 200 + editable 字段、保存路由明确拒绝（而非 404），表单可从零配置；config 路由独立于 daemon 就绪，早退分支不再带走配置入口。
 - **全量**：16 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / package-consistency / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 

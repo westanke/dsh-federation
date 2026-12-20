@@ -146,6 +146,7 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Context & model** (`test/context.mjs`): session resume / history injection / runtime default change / one-shot override / diagnostics all pass.
 - **File transfer** (`test/file-transfer.mjs`): chunking / checksum / commit / REST CRUD / cancel / ACL all pass.
 - **Panel settings** (`test/config-settings.mjs`): config endpoint whitelist / invalid-value rejection / secrets not echoed / auto-source read-only display / configEditor persistence / client exposes only required fields — all pass.
+- **Unconfigured deadlock regression** (issue IL4GLZ): with no `peerId` configured, `/federation/config` still returns 200 + editable fields and the save route explicitly refuses (instead of 404), so the form is reachable from zero; config routes are independent of daemon readiness and the early-return branch no longer removes the config entry point.
 - **Full suite**: 16 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, package-consistency, reconnect, reliability, rendezvous, room-store).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 

@@ -147,7 +147,26 @@ async function main() {
   assert.equal(saved.authToken, 'SUPER-SECRET', '密钥留空应保留原值')
   assert.equal(saved.peerId, 'A3')
 
-  // 6. client.js：只暴露必要字段，密钥 password 框，自动项只读展示。
+  // 6. 未配置 peerId / daemon 未就绪时，配置面板路由仍可读可写（issue IL4GLZ 死锁回归）。
+  //    早退分支不能带走 config 路由，否则用户无法从零配置。
+  const routesEmpty = new Map()
+  const disposersEmpty = []
+  apply(makeCtx(routesEmpty, disposersEmpty, undefined), {
+    peerId: '', listenPort: 0, allowedPeers: [], transportMode: 'direct',
+  })
+  const cfgEmpty = await call(routesEmpty, '/federation/config')
+  assert.equal(cfgEmpty.status, 200, '未配置 peerId 时 /federation/config 仍应返回 200（表单可出）')
+  assert.equal(cfgEmpty.payload.available, true)
+  for (const k of ['peerId', 'listenPort', 'listenHost', 'transportMode']) {
+    assert.ok(Object.hasOwn(cfgEmpty.payload.editable, k), `未配置时 editable 仍应含 ${k}`)
+  }
+  // 保存路由也在（无 editor 时明确拒绝，而不是 404）。
+  const saveEmpty = await call(routesEmpty, '/federation/config/save', { peerId: 'NEW' })
+  assert.equal(saveEmpty.payload.ok, false)
+  assert.equal(saveEmpty.payload.code, 'config-editor-unavailable', '未配置时保存路由应存在并明确拒绝')
+  allDisposers.push(...disposersEmpty)
+
+  // 7. client.js：只暴露必要字段，密钥 password 框，自动项只读展示。
   const client = read('client.js')
   assert.ok(client.includes("tab === 'settings'"), 'client 应有设置 tab')
   assert.ok(client.includes('/federation/config/save'), 'client 应提交保存')
@@ -158,7 +177,7 @@ async function main() {
   // 清理所有 daemon 的 effect，避免 TCP server / 定时器残留导致进程挂住。
   for (const dispose of allDisposers) { try { await dispose?.() } catch { /* ignore */ } }
 
-  console.log('PASS 设置面板回归：白名单/校验/密钥不回显/自动来源/editor 持久化/client 只读自动项')
+  console.log('PASS 设置面板回归：白名单/校验/密钥不回显/自动来源/editor 持久化/未配置时config可读/client 只读自动项')
 }
 
 main().catch(err => { console.error(err); process.exit(1) })

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 修复 issue IL4GLZ：设置面板死锁——未配置 `peerId` 时 `apply` 早退导致 `/federation/config` 与 `/federation/config/save` 路由不注册，面板无表单、无法从零启用。将两个路由连同依赖的 `runtimeModel` / `allowedPeers` 上移为独立 effect，不再依赖 daemon 就绪；`test/config-settings.mjs` 增加「未配置时 config 路由仍返回 200 且保存路由明确拒绝」回归。
+
 ## 0.0.2 (2026-12-20)
 
 Patch release: 面板设置 tab（自动获取式配置）、12 处代码审查修复、文档结构整理（README 精简 + 机器向文档移 docs/ + 调研报告入仓库子目录）。
