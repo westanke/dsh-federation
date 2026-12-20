@@ -4,6 +4,8 @@
 
 - 修复 issue IL4G9X：`cordis.patch.yml` 的 `insert.name` 与 `client.js` 的 ModuleLoader id 由 `@local/dsh-federation` 改为 `dsh-federation`，与 npm 包名一致，解决启动 warning「1 entry did not activate」。
 - 新增 `test/package-consistency.mjs` 回归：package.json / patch / client 三处名称一致性与 files 白名单。
+- 修复代码审查发现的 12 处简单逻辑错误：畸形 hello 帧崩溃、三处未处理拒绝（daemon.start / onEnvelope / reply）、helloCache 无界增长、未 start 的 close 永久挂起、iroh restart 端口冲突、数字 hostId 导致 tickets 文件互相覆盖、executor 双重中止、房间消息跨房间串扰、面板流式取消失效与 tab 条件优先级错误。
+- 新增 `test/bugfix-regressions.mjs` 回归覆盖上述关键修复。
 
 ## 0.0.1 (2026-12-20)
 

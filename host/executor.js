@@ -171,7 +171,11 @@ export function createAgentExecutor(ctx, options = {}) {
         // 底层 agent 若支持 abort()/cancel()，取消时顺手中止，避免继续烧 token。
         const abortIfNeeded = () => {
           if (!signal?.aborted) return
-          try { agent.abort?.() ?? ctx.agentLoop?.abort?.(agent.id) } catch { /* 尽力而为 */ }
+          try {
+            // 不要再用 ??：abort() 返回 void 时右侧仍会执行，造成同一 agent 双重中止。
+            if (typeof agent.abort === 'function') agent.abort()
+            else ctx.agentLoop?.abort?.(agent.id)
+          } catch { /* 尽力而为 */ }
         }
         let timeoutTimer
         try {

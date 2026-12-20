@@ -262,9 +262,11 @@ export function apply(ctx, config = {}) {
   })
 
   ctx.effect(() => {
-    void daemon.start().then(() => {
-      if (meshManager) void meshManager.start().catch(err => ctx.logger?.warn?.(`[federation] mesh 启动失败: ${err.message}`))
-    })
+    void daemon.start()
+      .then(() => {
+        if (meshManager) void meshManager.start().catch(err => ctx.logger?.warn?.(`[federation] mesh 启动失败: ${err.message}`))
+      })
+      .catch(err => ctx.logger?.warn?.(`[federation] daemon 启动失败: ${err.message}`))
     return async () => { await daemon.close() }
   }, 'federation.daemon')
 
@@ -426,7 +428,8 @@ export function apply(ctx, config = {}) {
         const roomId = u.searchParams.get('roomId') ?? 'default'
         const replay = u.searchParams.get('replay') === '1'
         // replay=1 从磁盘回放（重启后仍在）；否则给内存里的近期消息。
-        const messages = replay ? roomStore.read(roomId) : roomMessages.slice()
+        const messages = replay ? roomStore.read(roomId)
+          : roomMessages.filter(m => (m.roomId ?? 'default') === roomId)
         json(res, 200, { messages, persisted: roomStore.enabled, roomId })
       },
     })

@@ -126,7 +126,12 @@ export class FederationDaemon {
   /** 启动：挂传输层，向所有可见 peer 发 hello（身份广播）。 */
   async start() {
     if (this.started) return
-    await this.transport.start((from, envelope) => { void this.onEnvelope(from, envelope) })
+    await this.transport.start((from, envelope) => {
+      void this.onEnvelope(from, envelope).catch(err => {
+        this.audit?.record('frame-invalid', { reason: 'handler-error', error: err?.message })
+        this.options.logger?.(`[federation] 处理帧失败: ${err?.message}`)
+      })
+    })
     this.started = true
     const hello = {
       v: 1, t: 'hello', from: this.identity.id,
@@ -335,7 +340,8 @@ export class FederationDaemon {
       const isNew = !this.peerTable.has(from)
       this.peerTable.set(from, {
         id: from, name: framed.name, online: true,
-        ...(framed.capabilities.length > 0 ? { capabilities: framed.capabilities } : {}),
+        ...(Array.isArray(framed.capabilities) && framed.capabilities.length > 0
+          ? { capabilities: framed.capabilities } : {}),
       })
       // 只在**第一次**见到对方时回 hello（握手对称但收敛）——双方启动时的两次广播
       // 各自触发一次回应，之后不再回，避免「你回我我回你」无限环。
@@ -410,7 +416,7 @@ export class FederationDaemon {
         this.seenInbound.delete(id)
       }
     }
-    const reply = (envelope) => { void this.transport.send(from, envelope) }
+    const reply = (envelope) => { void this.transport.send(from, envelope).catch(() => {}) }
     const controller = new AbortController()
     this.runningInbound.set(request.callId, controller)
     try {

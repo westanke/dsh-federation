@@ -145,7 +145,8 @@ export class LocalTcpTransport {
   }
 
   async broadcast(envelope) {
-    if (envelope.t === 'hello') this.helloCache.push(envelope)
+    // 只保留最近一条 hello：心跳每次都广播，无界 push 会让重连时重放全部历史握手帧。
+    if (envelope.t === 'hello') this.helloCache = [envelope]
     const line = this.line(envelope)
     for (const socket of this.sockets) socket.write(line)
   }
@@ -160,7 +161,7 @@ export class LocalTcpTransport {
     this.closed = true
     for (const socket of this.sockets) socket.destroy()
     this.sockets.clear()
-    await new Promise(resolve => this.server?.close(() => resolve()))
+    if (this.server) await new Promise(resolve => this.server.close(() => resolve()))
     this.log('closed')
   }
 }

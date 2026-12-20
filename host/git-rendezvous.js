@@ -96,8 +96,10 @@ export class GitRendezvousClient {
     this.description = String(options.description ?? 'dsh-federation private rendezvous exchange')
     this.autoCreate = options.autoCreate !== false
     const detected = detectHostId()
-    this.hostId = options.hostId ? normalizeHostId(options.hostId) : detected.id
-    this.hostIdSource = options.hostId ? 'config' : detected.source
+    const configured = options.hostId == null || options.hostId === ''
+      ? undefined : normalizeHostId(String(options.hostId))
+    this.hostId = configured ?? detected.id
+    this.hostIdSource = configured ? 'config' : detected.source
     this.pollMs = Number(options.pollMs) || DEFAULT_POLL_MS
     this.heartbeatMs = Number(options.heartbeatMs) || DEFAULT_HEARTBEAT_MS
     this.ttlMs = Number(options.ttlMs) || DEFAULT_TTL_MS

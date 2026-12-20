@@ -192,7 +192,7 @@ window.__ModuleLoader__.load({
             const reader = res.body?.getReader()
             if (!reader) throw new Error('stream-unavailable')
             const decoder = new TextDecoder()
-            let buf = ''; let text = ''; let done = null
+            let buf = ''; let text = ''; let done = null; let callId = ''
             while (true) {
               const { value, done: end } = await reader.read()
               if (end) break
@@ -205,10 +205,11 @@ window.__ModuleLoader__.load({
                 let ev
                 try { ev = JSON.parse(line.slice(6)) } catch { continue }
                 if (ev.kind === 'start') {
-                  setOut({ ok: true, text: '', callId: ev.callId || '' })
+                  callId = ev.callId || ''
+                  setOut({ ok: true, text: '', callId })
                 } else if (ev.kind === 'chunk') {
                   text += ev.text || ''
-                  setOut({ ok: true, text, callId: ev.callId || '' })
+                  setOut({ ok: true, text, callId })
                 } else if (ev.kind === 'done') {
                   done = ev
                 }
@@ -220,7 +221,7 @@ window.__ModuleLoader__.load({
                 : (done.code === 'cancelled' ? t.cancelled : (done.code || t.fail))
               setOut({
                 ok: done.ok === true, text: finalText,
-                callId: done.callId || '',
+                callId: done.callId || callId,
                 sessionId: done.sessionId || '',
                 model: done.model || '',
               })
@@ -334,7 +335,7 @@ window.__ModuleLoader__.load({
               }, t.tabFile),
             ),
             tab === 'invoke' && h('div', { className: 'dsh-fed-muted' }, t.hint),
-            tab === 'invoke' && peers.length === 0
+            tab === 'invoke' && (peers.length === 0
               ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.noPeers)
               : h('div', { style: { marginTop: 8 } }, peers.map(p =>
                 h('div', {
@@ -345,7 +346,7 @@ window.__ModuleLoader__.load({
                   h('span', null, p.name || p.id),
                   h('span', { className: 'dsh-fed-muted', style: { marginLeft: 'auto' } },
                     (p.capabilities || []).join(', ')),
-                ))),
+                )))),
             tab === 'invoke' && available && h('div', { className: 'dsh-fed-sel' },
               h('input', {
                 className: 'dsh-fed-input', value: target, readOnly: true,

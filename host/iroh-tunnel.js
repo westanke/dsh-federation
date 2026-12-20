@@ -179,7 +179,14 @@ export class IrohTunnel {
     this.primer = undefined
     const child = this.child
     this.child = undefined
-    if (child && !child.killed) child.kill('SIGTERM')
+    if (child && child.exitCode === null) {
+      // 等旧进程真正退出再起新的，否则新旧 dial 抢同一 listenPort，新进程 bind 失败。
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 2000)
+        child.once('exit', () => { clearTimeout(timer); resolve() })
+        child.kill('SIGTERM')
+      })
+    }
     await this.start()
   }
 }

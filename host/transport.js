@@ -98,6 +98,8 @@ export function decodeFedEnvelope(line) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const obj = value
   if (obj.v !== FED_WIRE_VERSION || typeof obj.t !== 'string' || typeof obj.from !== 'string') return undefined
+  // 畸形 hello 里 capabilities 可能缺失或不是数组；在边界归一，避免下游 .length 抛错。
+  if (obj.capabilities !== undefined && !Array.isArray(obj.capabilities)) obj.capabilities = []
   return obj
 }
 
