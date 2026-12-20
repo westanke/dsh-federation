@@ -1,0 +1,6 @@
+node_modules/
+federation-files/
+var/
+*.tgz
+.DS_Store
+*.log

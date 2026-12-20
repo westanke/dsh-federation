@@ -1,0 +1,90 @@
+- insert:
+    - id: federation-panel
+      name: '@local/dsh-federation'
+      config:
+        # 联邦 daemon 显式启用：填 peerId + listenPort 才启动，否则面板显示「未启用」。
+        # 两端各自配不同的 peerId/listenPort，allowedPeers 互列对方，一端配 dialHost/dialPort 主动拨号。
+        peerId: ''
+        name: 'DSH'
+        listenPort: 0
+        # 直连绑定地址：127.0.0.1=仅本机；0.0.0.0=跨主机监听（必须配 authToken）
+        listenHost: '127.0.0.1'
+        allowedPeers: []
+        dialHost: ''
+        dialPort: 0
+        # 共享密钥：直连监听非回环或 iroh 模式必填（首帧 hello 握手鉴权）
+        authToken: ''
+        # 传输模式：direct=直连 TCP（默认）；iroh=iroh-serve 纯 TCP 隧道（跨 NAT）；mesh=多节点互联
+        transportMode: 'direct'
+        # iroh 模式配置：
+        #   serve 端：本机 listenPort 作为 iroh --target，ticket 在 /federation/iroh-ticket 读取；
+        #   dial  端：irohTicket 填对端 ticket，irohLocalPort 是本地转发端口（0=自动选）。
+        irohRole: 'serve'
+        irohBinary: ''          # 留空走 IROH_SERVE_BIN 环境变量或 PATH
+        irohTicket: ''
+        irohLocalPort: 0
+        irohRelayMode: ''       # ap / custom / off；留空用二进制默认
+        irohRelayUrl: ''
+        irohTicketTimeoutMs: 20000
+        # 会合服务：两台 NAT 后主机自动交换 ticket，不用手抄。
+        # 部署 host/rendezvous-server.js 在一台双方都能连到的机器上；
+        # 两端填相同 rendezvousUrl / rendezvousNetwork / rendezvousToken。
+        # serve 端拿到 ticket 后自动登记；dial 端 irohTicket 留空即自动发现。
+        rendezvousUrl: ''
+        rendezvousNetwork: ''
+        rendezvousToken: ''
+        rendezvousTtlMs: 60000   # ticket 登记有效期，serve 端按 TTL/2 心跳续约
+        rendezvousPollMs: 1500   # dial 端轮询间隔
+        rendezvousWaitMs: 120000 # dial 端等待对端 ticket 的总超时
+        # ---- Git 仓库会合（rendezvousBackend: git，替代常驻 HTTP 会合服务）----
+        # 私有仓库 westanke/federation-RENDEZVOUS 已建好；每台主机在 tickets/ 下
+        # 按硬件 ID 固定命名一个文件写自己的 ticket，dial 端轮询目录读对端。
+        rendezvousBackend: 'http'   # http | git
+        gitPlatform: 'gitee'        # gitee | github | atomgit
+        gitOwner: 'westanke'
+        gitRepo: 'federation-RENDEZVOUS'
+        gitBranch: 'master'
+        gitDir: 'tickets'
+        hostId: ''                  # 留空=按硬件自动派生（machine-id→DMI UUID→MAC）；可覆盖
+        gitToken: ''                # 留空走 GITEE_TOKEN 环境变量或 dsh-git tokens.conf
+        gitTokenFile: ''            # 可选：显式 token 文件路径
+        gitPollMs: 30000            # dial 轮询间隔（±20% 抖动）
+        gitHeartbeatMs: 120000      # serve 心跳；ticket 未变且未到点则跳过写
+        gitTtlMs: 300000            # ticket 有效期 5min（心跳 2min，2.5 倍余量）
+        gitWaitMs: 120000           # dial 等待对端 ticket 总超时
+        # 自动接管：serve 重启换 ticket 后，dial 自动重新发现并重建隧道
+        autoReconnect: true
+        peerDownMs: 12000           # 对端消失多久判定为掉线（需配合会合服务）
+        reconnectBackoffMs: 2000    # 重连退避基数（指数增长至 30s）
+        # 对端派来的活用本机哪个模型执行（留空则用宿主默认）。
+        provider: ''
+        model: ''
+        reasoningEffort: ''
+        cwd: ''
+        timeoutMs: 90000
+        # 可靠性：invoke 端到端超时（对端卡住/崩溃不再永久悬挂）；peer 心跳与离线剔除。
+        heartbeatMs: 30000       # hello 心跳间隔
+        peerTtlMs: 90000         # peer 心跳超时（3 倍心跳，容忍抖动）
+        seenInboundMax: 4096     # 入站 callId 去重缓存上限（防无界增长）
+        # 房间消息持久化：留空=仅内存（重启丢）；填目录=JSONL 落盘可回放
+        roomStoreDir: ''
+        roomMaxLines: 2000       # 每房间最多保留消息数
+        # direct TCP 端到端加密：两端填相同密钥即启用 AES-GCM；留空=明文。iroh 隧道自带加密无需此项。
+        sharedSecret: ''
+        # 多主机 mesh：transportMode: mesh 时每节点既 serve 又拨其他所有节点
+        meshPollMs: 15000        # mesh 发现间隔
+        # 派活历史：留空=仅内存；填目录=JSONL 落盘，/federation/invoke/history 可回放
+        invokeStoreDir: ''
+        invokeMaxLines: 1000     # 历史最多保留条数（超出裁最旧）
+        # 安全审计：留空=不落盘；填目录=记录 hello 拒绝/畸形帧/派活拒绝/取消/超时
+        auditLogDir: ''
+        auditMaxLines: 2000      # 审计最多保留条数
+        # 离线队列：true=目标 peer 不在线时派活入队，上线后自动 flush（超时前保持挂起）
+        queueOffline: false
+        # 能力级 ACL：按 peerId 限制可派的能力；未列出的 peer 不限制，显式空数组=拒绝全部
+        # 例：peerCapabilities: { peer-b: [agent, echo], peer-c: [] }
+        peerCapabilities: {}
+        # 跨主机文件/附件传输：默认落在工作区 federation-files（不用 /tmp）；空字符串=禁用
+        fileTransferDir: 'federation-files'
+        fileTransferMaxBytes: 8388608   # 单文件上限 8MB（分片 24KB/base64 32KB，单帧 < 64KB）
+        fileTransferChunkBytes: 24576   # 分片大小；改动须保证 base64 后仍小于帧上限

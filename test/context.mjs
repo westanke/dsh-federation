@@ -1,0 +1,195 @@
+/**
+ * 会话上下文 + 默认模型调整验证：
+ *   1. buildContextText / safeSessionId 单测（条数/字符上限、角色、非法 ID）
+ *   2. executor：sessionId 续接、context 注入、模型默认与单次覆盖
+ *   3. REST：/model 运行时调整、诊断显示、SSE done 带模型/会话/上下文长度
+ */
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { apply } from '../index.js'
+import { createAgentExecutor, buildContextText, safeSessionId } from '../host/executor.js'
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+function mockRes() {
+  return {
+    statusCode: 0, body: '',
+    writeHead(code) { this.statusCode = code },
+    write(chunk) { this.body += chunk },
+    end(chunk) { if (chunk) this.body += chunk; this.ended = true },
+  }
+}
+function mockReq(url, body) {
+  const req = new EventEmitter()
+  req.url = url
+  req.method = body === undefined ? 'GET' : 'POST'
+  process.nextTick(() => {
+    if (body !== undefined) req.emit('data', Buffer.from(JSON.stringify(body)))
+    req.emit('end')
+  })
+  return req
+}
+async function call(routes, path, body) {
+  const handler = routes.get(path.split('?')[0])
+  assert.ok(handler, `未注册 ${path}`)
+  const res = mockRes()
+  await handler(mockReq(path, body), res)
+  return JSON.parse(res.body || '{}')
+}
+function parseSSE(body) {
+  return body.split('\n\n').filter(p => p.trim()).map(p => {
+    const line = p.split('\n').find(l => l.startsWith('data: '))
+    return line ? JSON.parse(line.slice(6)) : null
+  }).filter(Boolean)
+}
+
+// ── 1. 纯函数单测 ──
+async function testHelpers() {
+  assert.equal(
+    buildContextText([{ role: 'assistant', text: 'A' }, { role: 'user', text: 'B' }, 'C']),
+    '[assistant] A\n\n[user] B\n\n[user] C')
+  assert.equal(buildContextText([{ role: 'weird', content: [{ type: 'text', text: 'X' }] }]), '[user] X')
+  assert.equal(buildContextText('not-array'), '')
+  const many = Array.from({ length: 30 }, (_, i) => `m${i}`)
+  assert.equal(buildContextText(many).split('\n\n').length, 20, '最多保留最后 20 条')
+  const long = buildContextText([{ text: 'x'.repeat(3000) }])
+  assert.ok(long.length <= 2000 + '[user] '.length, '单条截断到 2000 字')
+  assert.equal(safeSessionId('abc-123_XYZ'), 'abc-123_XYZ')
+  assert.equal(safeSessionId(' bad id '), '')
+  assert.equal(safeSessionId('../etc'), '')
+  assert.equal(safeSessionId(''), '')
+  console.log('PASS 上下文助手：角色/上限/安全 ID')
+}
+
+// 通用 mock ctx：记录 create 参数和 followup 消息。
+function makeCtx(traces, disposers = []) {
+  return {
+    logger: { info() {}, warn() {} },
+    effect(handler) { const dispose = handler(); disposers.push(dispose); return dispose },
+    agentLoop: {
+      async create(id, options, meta) {
+        traces.creates.push({ id, options, meta })
+        return {
+          id,
+          followup(message) { traces.followups.push({ id, message }) },
+          async whenIdle() {},
+          session: { ownEvents() { return [
+            { data: { type: 'assistant/message', message: { content: [{ type: 'text', text: 'OK' }] } } },
+          ] } },
+          abort() {},
+        }
+      },
+      abort() {},
+    },
+    webServer: { register({ path, handler }) { traces.routes.set(path, handler); return () => {} } },
+  }
+}
+
+// ── 2. executor 层 ──
+async function testExecutor() {
+  const traces = { creates: [], followups: [], routes: new Map() }
+  const exec = createAgentExecutor(makeCtx(traces), {
+    provider: 'default-provider', model: 'default-model', reasoningEffort: 'low',
+  })
+  const emit = () => {}
+
+  const plain = await exec.run({ callId: 'e1', capability: 'agent', params: { prompt: 'hi' } }, emit)
+  assert.equal(plain.ok, true)
+  assert.equal(traces.creates[0].options.model, 'default-model', '默认模型应生效')
+  assert.equal(traces.creates[0].options.reasoningEffort, 'low')
+  assert.match(traces.creates[0].id, /^[0-9a-f-]{36}$/, '未指定 sessionId 时用新 UUID')
+
+  const resumed = await exec.run({
+    callId: 'e2', capability: 'agent',
+    params: {
+      prompt: 'next', sessionId: 'sess-42', model: 'override-model',
+      context: [{ role: 'assistant', text: 'previous answer' }],
+    },
+  }, emit)
+  assert.equal(resumed.ok, true)
+  assert.equal(traces.creates[1].id, 'sess-42', 'sessionId 应续接')
+  assert.equal(traces.creates[1].options.model, 'override-model', '单次覆盖默认模型')
+  const msg = traces.followups[1].message.content[0].text
+  assert.ok(msg.includes('[assistant] previous answer'), '历史应注入消息')
+  assert.ok(msg.includes('当前任务：\nnext'), '当前任务保留')
+  assert.equal(resumed.result.sessionId, 'sess-42')
+  assert.equal(resumed.result.model, 'override-model')
+  assert.equal(resumed.result.resumed, true)
+  assert.ok(resumed.result.contextChars > 0)
+  console.log('PASS executor：续接/注入/模型覆盖/结果元数据')
+}
+
+// ── 3. REST 层（两个真实 daemon 经 TCP 互联） ──
+async function testRest() {
+  // 两个真实 daemon 经 TCP 互联，A 主动拨 B。
+  const tracesA = { creates: [], followups: [], routes: new Map() }
+  const tracesB = { creates: [], followups: [], routes: new Map() }
+  const dispA = []; const dispB = []
+  const ctxA = makeCtx(tracesA, dispA); const ctxB = makeCtx(tracesB, dispB)
+  apply(ctxA, {
+    peerId: 'A', name: 'A', listenPort: 39151, listenHost: '127.0.0.1', allowedPeers: ['B'],
+  })
+  apply(ctxB, {
+    peerId: 'B', name: 'B', listenPort: 39152, listenHost: '127.0.0.1', allowedPeers: ['A'],
+    dialHost: '127.0.0.1', dialPort: 39151,
+  })
+  await sleep(250)
+  const routesA = tracesA.routes; const routesB = tracesB.routes
+  try {
+    const before = await call(routesA, '/federation/model')
+    assert.equal(before.model, null)
+    const changed = await call(routesA, '/federation/model', {
+      model: 'adjusted-model', provider: 'adjusted-provider', reasoningEffort: 'high',
+    })
+    assert.equal(changed.model, 'adjusted-model')
+    const after = await call(routesA, '/federation/model')
+    assert.equal(after.provider, 'adjusted-provider')
+
+    // 不传 model → 用调整后的默认（B 的 executor 收到）
+    const r1 = await call(routesA, '/federation/invoke', {
+      target: 'B', params: { prompt: 'one' },
+    })
+    assert.equal(r1.ok, true)
+    const lastCreateB = () => tracesB.creates[tracesB.creates.length - 1]
+    assert.equal(lastCreateB().options.model, 'adjusted-model', '运行时默认模型应传给对端')
+    assert.equal(r1.model, 'adjusted-model')
+    assert.equal(r1.resumed, false)
+
+    // 传 model + sessionId + context → 单次覆盖与续接
+    const streamRes = mockRes()
+    await routesA.get('/federation/invoke/stream')(mockReq('/federation/invoke/stream', {
+      target: 'B', params: {
+        prompt: 'two', model: 'single-model', sessionId: 'sess-rest',
+        context: [{ role: 'assistant', text: 'old' }],
+      },
+    }), streamRes)
+    const events = parseSSE(streamRes.body)
+    const done = events.find(e => e.kind === 'done')
+    assert.equal(done.ok, true)
+    assert.equal(done.model, 'single-model')
+    assert.equal(done.sessionId, 'sess-rest')
+    assert.equal(done.resumed, true)
+    assert.ok(done.contextChars > 0)
+    assert.equal(lastCreateB().options.model, 'single-model')
+    assert.equal(lastCreateB().id, 'sess-rest')
+
+    const diag = await call(routesA, '/federation/diagnostics')
+    assert.ok(diag.checks.some(c =>
+      c.name === 'defaultModel' && c.message.includes('adjusted-model')))
+    console.log('PASS REST：运行时改默认模型 + 单次覆盖 + 续接 + 诊断显示')
+  } finally {
+    for (const dispose of [...dispA, ...dispB]) {
+      try { await dispose?.() } catch { /* 忽略清理失败 */ }
+    }
+  }
+}
+
+try {
+  await testHelpers()
+  await testExecutor()
+  await testRest()
+  console.log('\nALL CONTEXT TESTS PASSED')
+} catch (err) {
+  console.error('FAILED:', err?.stack || err)
+  process.exitCode = 1
+}

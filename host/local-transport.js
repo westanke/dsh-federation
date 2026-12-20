@@ -1,0 +1,166 @@
+/**
+ * 联邦 daemon 的 TCP 传输（federation-v1 · 跨主机加固版）。
+ * 变化：listenHost 可配；authToken 首帧握手鉴权；断线重连 + hello 重放；TCP keepalive。
+ * 线协议不变：NDJSON over TCP，身份靠首帧 hello 自报 + 白名单。
+ *
+ * iroh-transport 复用本类：iroh-serve 是纯 TCP 隧道，只搬字节不碰 NDJSON。
+ */
+import net from 'node:net'
+import { decodeFedEnvelope, encodeFedEnvelope, FED_FRAME_MAX_BYTES } from './transport.js'
+import { deriveKey, encryptLine, decryptLine } from './crypto.js'
+
+export class LocalTcpTransport {
+  constructor(options) {
+    this.peerId = options.peerId
+    this.options = options
+    this.audit = options.audit // 可选：AuditLog；审计失败不影响传输
+    this.sockets = new Set()
+    this.server = undefined
+    this.onEnvelope = undefined
+    this.closed = false
+    /** 缓存已广播过的 hello；新连接/重连时补发，避免握手帧丢失。 */
+    this.helloCache = []
+    this.dialTarget = options.dialTo
+    /** 端到端加密：给了 sharedSecret 就对 NDJSON 帧做 AES-GCM，否则明文。 */
+    this.cryptoKey = typeof options.sharedSecret === 'string' && options.sharedSecret
+      ? deriveKey(options.sharedSecret) : undefined
+  }
+
+  log(message) {
+    this.options.logger?.(`[fed-transport ${this.peerId}] ${message}`)
+    if (process.env.FED_DEBUG === '1') process.stderr.write(`[fed-transport ${this.peerId}] ${message}\n`)
+  }
+
+  async start(onEnvelope) {
+    this.onEnvelope = onEnvelope
+    const bindHost = this.options.listenHost ?? '127.0.0.1'
+    this.server = net.createServer(socket => this.accept(socket))
+    await new Promise((resolve, reject) => {
+      this.server.once('error', reject)
+      this.server.listen(this.options.listenPort, bindHost, resolve)
+    })
+    this.log(`listening ${bindHost}:${this.options.listenPort}`)
+    if (this.dialTarget !== undefined) void this.maintainDial()
+  }
+
+  /** 后台保活：对端未起来时不阻塞 daemon.start()，起来后自动连。 */
+  async maintainDial() {
+    while (!this.closed) {
+      try {
+        const socket = net.connect(this.dialTarget.port, this.dialTarget.host)
+        await new Promise((resolve, reject) => {
+          socket.once('connect', resolve)
+          socket.once('error', reject)
+        })
+        this.accept(socket)
+        this.log(`connected to ${this.dialTarget.host}:${this.dialTarget.port}`)
+        await new Promise(resolve => {
+          const done = () => resolve()
+          socket.once('close', done)
+          socket.once('error', done)
+        })
+      } catch { /* 对端尚未就绪，稍后重试 */ }
+      if (!this.closed) await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  }
+
+  /** 出站 hello 带共享 token；其余帧原样。 */
+  outgoing(envelope) {
+    if (envelope.t === 'hello' && this.options.authToken) return { ...envelope, token: this.options.authToken }
+    return envelope
+  }
+
+  line(envelope) {
+    const plain = encodeFedEnvelope(this.outgoing(envelope))
+    return `${this.cryptoKey ? encryptLine(plain, this.cryptoKey) : plain}\n`
+  }
+
+  accept(socket) {
+    if (this.closed) { socket.destroy(); return }
+    this.sockets.add(socket)
+    socket.setKeepAlive(true, 30000)
+    let buffer = ''
+    socket.setEncoding('utf8')
+    for (const hello of this.helloCache) socket.write(this.line(hello))
+    socket.on('data', chunk => {
+      buffer += chunk
+      if (buffer.length > FED_FRAME_MAX_BYTES * 4) {
+        this.audit?.record('frame-oversize', { reason: 'buffer-limit' })
+        socket.destroy()
+        return
+      }
+      let newline
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim()
+        buffer = buffer.slice(newline + 1)
+        if (line.length === 0) continue
+        const plain = this.cryptoKey ? decryptLine(line, this.cryptoKey) : line
+        if (plain === null) {
+          this.audit?.record('cipher-reject', { reason: 'auth-failed' })
+          continue // 密文认证失败：静默丢弃
+        }
+        const envelope = decodeFedEnvelope(plain)
+        if (envelope === undefined) {
+          this.audit?.record('frame-invalid', { reason: 'decode-failed' })
+          continue
+        }
+        const from = this.resolveFrom(socket, envelope)
+        if (from === undefined) continue
+        this.onEnvelope?.(from, envelope)
+      }
+    })
+    socket.on('close', () => this.sockets.delete(socket))
+    socket.on('error', () => this.sockets.delete(socket))
+  }
+
+  /** 未绑定连接只认首帧 hello：peerId 在白名单且 token 一致。 */
+  resolveFrom(socket, envelope) {
+    if (socket.fedPeerId !== undefined) return socket.fedPeerId
+    if (envelope.t !== 'hello') return undefined
+    const claimed = envelope.from
+    if (claimed === this.peerId || claimed.length === 0) {
+      this.audit?.record('hello-self', { reason: claimed === this.peerId ? 'self' : 'empty' })
+      return undefined
+    }
+    if (this.options.authToken && envelope.token !== this.options.authToken) {
+      this.audit?.record('hello-bad-token', { peer: claimed, reason: 'token-mismatch' })
+      this.log('rejected hello: bad token')
+      socket.destroy()
+      return undefined
+    }
+    if (!this.options.allowedPeers.includes(claimed)) {
+      this.audit?.record('hello-unlisted', { peer: claimed, reason: 'peer-not-in-whitelist' })
+      this.log(`rejected hello from unlisted peer ${claimed}`)
+      socket.destroy()
+      return undefined
+    }
+    socket.fedPeerId = claimed
+    this.log(`bound socket to peer ${claimed}`)
+    return claimed
+  }
+
+  async send(target, envelope) {
+    const line = this.line(envelope)
+    for (const socket of this.sockets) if (socket.fedPeerId === target) socket.write(line)
+  }
+
+  async broadcast(envelope) {
+    if (envelope.t === 'hello') this.helloCache.push(envelope)
+    const line = this.line(envelope)
+    for (const socket of this.sockets) socket.write(line)
+  }
+
+  knownPeers() {
+    const peers = new Set()
+    for (const socket of this.sockets) if (socket.fedPeerId !== undefined) peers.add(socket.fedPeerId)
+    return [...peers]
+  }
+
+  async close() {
+    this.closed = true
+    for (const socket of this.sockets) socket.destroy()
+    this.sockets.clear()
+    await new Promise(resolve => this.server?.close(() => resolve()))
+    this.log('closed')
+  }
+}

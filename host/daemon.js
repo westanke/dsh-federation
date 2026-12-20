@@ -1,0 +1,437 @@
+/**
+ * 纯 JS 移植，运行时逻辑与源一致。
+ * 来源文件：/media/wangke/OFFICE/workspace/dsh-remote-bridge/src/host/federation-daemon.ts
+ * 移植日期：2026-12-19
+ *
+ * 联邦 daemon 核心状态机（federation-v1，2026-12-19）。
+ *
+ * ## 这一层做什么
+ *
+ * 实现 FederationRuntime，把桥的联邦帧翻译成跨实例协议（NDJSON over 传输层）：
+ * - peers()：本机已配对、当前可见的 peer（来自传输层 + hello 握手）；
+ * - roomSend()：往房间广播，房间归属由本地成员表执法；
+ * - invoke()：点对点派活，流式事件经 emit 回传给发起连接的手机客户端。
+ *
+ * 真正的字节传输在 FederationTransport（iroh-serve 隧道 / loopback 测试替身），
+ * 本文件传输无关。身份永远是 peerId，不依赖 IP。
+ *
+ * ## 派活语义（用户 2026-12-19 定的方向）
+ *
+ * 「双向消息 / 上下文互通」优先：房间广播做实；invoke 先做**转发 + 回显闭环**
+ * —— 本端把派活转成对端可执行的请求，对端执行器（InvokeExecutor）默认回显
+ * 任务载荷，流式回传 chunk/progress + done。接真实 agent 执行是下一步，骨架不伪造。
+ *
+ * ## 安全（对齐桥 §4 与 SECURITY.md 联邦断言）
+ *
+ * - 收到的信封 `from` 一律用传输层给的真实来源覆盖，不信帧内自报；
+ * - 版本不符 / 畸形帧由 decodeFedEnvelope 静默丢弃；
+ * - callId 去重（在途 + 完成缓存）与桥侧一致，重放不重复执行；
+ * - 房间消息只投递给本机订阅者（由桥推给手机），不回显给发送方以外的房间。
+ */
+import { decodeFedEnvelope, encodeFedEnvelope } from './transport.js'
+
+/** @typedef {import('./types.js').FedInvokeRequest} FedInvokeRequest */
+/** @typedef {import('./types.js').FedInvokeEvent} FedInvokeEvent */
+/** @typedef {import('./types.js').FedInvokeResult} FedInvokeResult */
+/** @typedef {import('./types.js').FedFailureCode} FedFailureCode */
+/** @typedef {import('./types.js').FedPeer} FedPeer */
+/** @typedef {import('./types.js').FedRoomMessage} FedRoomMessage */
+/** @typedef {import('./types.js').FedRoomSendRequest} FedRoomSendRequest */
+/** @typedef {import('./types.js').FederationRuntime} FederationRuntime */
+/** @typedef {import('./types.js').InvokeExecutor} InvokeExecutor */
+/** @typedef {import('./transport.js').FedEnvelope} FedEnvelope */
+/** @typedef {import('./transport.js').FederationTransport} FederationTransport */
+
+/**
+ * @typedef {Object} PendingInvoke
+ * @property {string} target
+ * @property {(event: FedInvokeEvent) => void} emit
+ * @property {(result: FedInvokeResult) => void} resolve
+ */
+
+/**
+ * @typedef {Object} FederationDaemonOptions
+ * @property {FedPeer} identity 本机身份（id = EndpointId 派生）。
+ * @property {FederationTransport} transport 传输层（loopback 自测或 iroh-serve 隧道）。
+ * @property {InvokeExecutor} [executor] 收到对端派活时的执行器；缺省 echoExecutor（回显，不接真实 agent）。
+ * @property {(peerId: string) => boolean} [isPeerAllowed] 派活是否允许发给该 target（缺省放行；收紧时注入）。
+ * @property {import('./file-transfer.js').FileTransferService} [fileTransfer] 文件传输服务；file-* 帧转交它处理。
+ */
+
+/** 在途入站派活：callId → AbortController（收到 invoke-cancel 时中止）。 */
+/** @typedef {Map<string, AbortController>} RunningInbound */
+
+/** 默认执行器：把 params.prompt 分块回显，证明端到端流式闭环，不接真实 agent。 */
+export const echoExecutor = {
+  async run(request, emit) {
+    if (request.capability !== 'echo') return { ok: false, code: 'capability-forbidden' }
+    const prompt = typeof request.params?.prompt === 'string' ? request.params.prompt : ''
+    const chunks = prompt.length > 0 ? prompt.match(/.{1,16}/gu) ?? [] : ['(empty)']
+    for (const text of chunks) emit({ kind: 'chunk', callId: request.callId, text })
+    return { ok: true, result: { echo: prompt, chunks: chunks.length } }
+  },
+}
+
+/**
+ * 把 daemon 登记到运行时 setRuntime 的可选辅助函数，返回取消登记的函数供 ctx.effect 清理。
+ *
+ * 当前 dsh-federation 插件的 apply() 直接构造并 start daemon（见 index.js），不经过本函数；
+ * 保留它只为兼容从 dsh-remote-bridge 移植过来的调用方。
+ */
+export function attachFederationDaemon(setRuntime, daemon) {
+  setRuntime(daemon)
+  return () => setRuntime(undefined)
+}
+
+/** 一次 room 广播的序号（对端按 (peerId, sequence) 去重）。 */
+export class FederationDaemon {
+  constructor(options) {
+    this.identity = options.identity
+    this.transport = options.transport
+    this.executor = options.executor ?? echoExecutor
+    this.isPeerAllowed = options.isPeerAllowed ?? (() => true)
+    /** 已知 peer：id → 最近一次 hello 的 FedPeer。 */
+    this.peerTable = new Map()
+    /** 在途派活：callId → 等待中的请求（收到 done 时兑现）。 */
+    this.pending = new Map()
+    /** 在途入站派活：callId → AbortController（recipient 侧取消）。 */
+    this.runningInbound = new Map()
+    /** 离线排队：callId → {target, request, emit, resolve, timer, queuedAt}。 */
+    this.queuedInvokes = new Map()
+    this.queueOffline = options.queueOffline === true
+    /** 按 peer 授权能力：{peerId: ['agent', ...]}；未列出的 peer 不限制（向后兼容）。 */
+    this.peerCapabilities = (options.peerCapabilities && typeof options.peerCapabilities === 'object')
+      ? options.peerCapabilities : {}
+    /** 可选安全审计（AuditLog）；留空则只记日志不落盘。 */
+    this.audit = options.audit
+    /** 跨主机文件传输：file-* 帧由它消费，daemon 不碰字节细节。 */
+    this.fileTransfer = options.fileTransfer
+    /** 已执行过的入站 callId（去重，防重放）：Map<callId, timestamp>，有界避免无界增长。 */
+    this.seenInbound = new Map()
+    this.seenInboundMax = Number(options.seenInboundMax) || 4096
+    this.seenInboundTtlMs = Number(options.seenInboundTtlMs) || 10 * 60 * 1000
+    /** 房间消息订阅者（桥把消息推给手机客户端）。 */
+    this.roomListeners = new Set()
+    this.roomSequence = 0
+    this.started = false
+    /** invoke 端到端超时：对端崩溃/丢 done 帧时不能让 pending 永久悬挂。 */
+    this.invokeTimeoutMs = Number(options.invokeTimeoutMs) || 90000
+    /** peer 存活：lastSeen 时间戳 + 心跳，用于过滤掉已离线但传输层尚未清理的 peer。 */
+    this.peerLastSeen = new Map()
+    this.peerTtlMs = Number(options.peerTtlMs) || 90000
+    this.heartbeatMs = Number(options.heartbeatMs) || 30000
+    this.heartbeatTimer = undefined
+  }
+
+  /** 启动：挂传输层，向所有可见 peer 发 hello（身份广播）。 */
+  async start() {
+    if (this.started) return
+    await this.transport.start((from, envelope) => { void this.onEnvelope(from, envelope) })
+    this.started = true
+    const hello = {
+      v: 1, t: 'hello', from: this.identity.id,
+      name: this.identity.name, capabilities: this.identity.capabilities ?? [],
+    }
+    await this.transport.broadcast(hello)
+    // 心跳：定期广播 hello，既维持对端 lastSeen，也让 peers() 能剔除离线节点。
+    this.heartbeatTimer = setInterval(() => {
+      void this.transport.broadcast(hello).catch(() => {})
+      // 心跳里顺便探测 peer 存活：超时未刷新的 peer 通知传输层（如 iroh 自动重连）。
+      const now = Date.now()
+      for (const [id, last] of this.peerLastSeen) {
+        if (now - last > this.peerTtlMs) {
+          this.peerLastSeen.delete(id)
+          this.peerTable.delete(id)
+          this.transport.onPeerLost?.(id)
+        }
+      }
+    }, this.heartbeatMs)
+    this.heartbeatTimer.unref?.()
+  }
+
+  /** FederationRuntime.peers()：传输层在线 + hello 握手过 + 心跳未超时。 */
+  peers() {
+    const online = new Set(this.transport.knownPeers())
+    const now = Date.now()
+    return [...this.peerTable.values()].filter(peer =>
+      online.has(peer.id) && (now - (this.peerLastSeen.get(peer.id) ?? 0)) <= this.peerTtlMs)
+  }
+
+  /** 能力级 ACL：未配置的 peer 不限制；显式给定数组则只放行列出的能力。 */
+  isCapabilityAllowed(peerId, capability) {
+    const list = this.peerCapabilities[peerId]
+    if (list === undefined) return true
+    return Array.isArray(list) && list.includes(capability)
+  }
+
+  /** 订阅对端发来的房间消息；返回取消函数。 */
+  subscribeRoom(listener) {
+    this.roomListeners.add(listener)
+    return () => { this.roomListeners.delete(listener) }
+  }
+
+  /** FederationRuntime.roomSend()：广播房间消息；target 给定时只发该 peer。 */
+  async roomSend(request) {
+    const peers = this.transport.knownPeers()
+    if (request.target !== undefined) {
+      if (!peers.includes(request.target) || !this.isPeerAllowed(request.target)) {
+        return { ok: false, code: 'peer-not-found' }
+      }
+    }
+    const message = {
+      roomId: request.roomId,
+      peerId: this.identity.id,
+      text: request.text,
+      sequence: ++this.roomSequence,
+      time: Date.now(),
+    }
+    const envelope = {
+      v: 1, t: 'room', from: this.identity.id,
+      roomId: message.roomId, text: message.text,
+      ...(request.target === undefined ? {} : { target: request.target }),
+      sequence: message.sequence, time: message.time,
+    }
+    if (request.target === undefined) await this.transport.broadcast(envelope)
+    else await this.transport.send(request.target, envelope)
+    return { ok: true, message }
+  }
+
+  /** FederationRuntime.invoke()：派活给 target，收流式事件与结束结果。 */
+  async invoke(request, emit) {
+    const callId = request.callId || `daemon-${crypto.randomUUID()}`
+    if (!this.isPeerAllowed(request.target)) {
+      this.audit?.record('invoke-denied-peer', { peer: request.target, callId })
+      return { ok: false, code: 'capability-forbidden' }
+    }
+    if (!this.isCapabilityAllowed(request.target, request.capability)) {
+      this.audit?.record('invoke-denied-capability', {
+        peer: request.target, callId, reason: request.capability,
+      })
+      return { ok: false, code: 'capability-forbidden' }
+    }
+    if (this.pending.has(callId) || this.queuedInvokes.has(callId)) {
+      return { ok: false, code: 'runtime-error' }
+    }
+    if (!this.transport.knownPeers().includes(request.target)) {
+      if (this.queueOffline) return this.queueInvoke(request, emit, callId)
+      return { ok: false, code: 'peer-not-found' }
+    }
+    return new Promise(resolve => this.dispatch(request, emit, resolve, callId))
+  }
+
+  /** 真正建 pending 并发出 invoke 帧；send 失败也兑现 promise（修掉原有悬挂）。 */
+  dispatch(request, emit, resolve, callId) {
+    let done = false
+    const finish = value => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      this.pending.delete(callId)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'inflight' })
+      finish({ ok: false, code: 'timeout' })
+    }, this.invokeTimeoutMs)
+    this.pending.set(callId, { target: request.target, emit, resolve: finish })
+    const envelope = {
+      v: 1, t: 'invoke', from: this.identity.id,
+      callId, capability: request.capability,
+      ...(request.params === undefined ? {} : { params: request.params }),
+    }
+    void this.transport.send(request.target, envelope).catch(() => {
+      finish({ ok: false, code: 'runtime-error' })
+    })
+  }
+
+  /** 目标离线时入队；上线 hello 后 flush，超时前保持 promise 挂起（语义与在途一致）。 */
+  queueInvoke(request, emit, callId) {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.queuedInvokes.delete(callId)
+        this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'offline-queue' })
+        resolve({ ok: false, code: 'timeout', queued: true })
+      }, this.invokeTimeoutMs)
+      this.queuedInvokes.set(callId, {
+        target: request.target, request, emit,
+        resolve: value => { clearTimeout(timer); resolve(value) },
+        timer, queuedAt: Date.now(),
+      })
+    })
+  }
+
+  /** 某个 peer 上线（hello）后，把属于它的排队派活全部发出去。 */
+  flushQueued(peerId) {
+    for (const [callId, item] of [...this.queuedInvokes]) {
+      if (item.target !== peerId) continue
+      this.queuedInvokes.delete(callId)
+      clearTimeout(item.timer)
+      if (this.pending.has(callId)) { item.resolve({ ok: false, code: 'runtime-error' }); continue }
+      this.dispatch(item.request, item.emit, item.resolve, callId)
+    }
+  }
+
+  /**
+   * 取消一次本机发起的在途派活：停止本地等待并通知对端停止回传/中止执行。
+   * 返回 true 表示确实取消了一个在途调用；false 表示 callId 不存在或已结束。
+   */
+  cancel(callId) {
+    const queued = this.queuedInvokes.get(callId)
+    if (queued) {
+      this.queuedInvokes.delete(callId)
+      clearTimeout(queued.timer)
+      this.audit?.record('invoke-cancelled', { peer: queued.target, callId, reason: 'queued' })
+      queued.resolve({ ok: false, code: 'cancelled' })
+      return true
+    }
+    const pending = this.pending.get(callId)
+    if (!pending) return false
+    // 先移除再 resolve：避免 invoke-done 迟到时重复结算。
+    this.pending.delete(callId)
+    this.audit?.record('invoke-cancelled', { peer: pending.target, callId, reason: 'inflight' })
+    pending.resolve({ ok: false, code: 'cancelled' })
+    void this.transport.send(pending.target, {
+      v: 1, t: 'invoke-cancel', from: this.identity.id, callId,
+    }).catch(() => {})
+    return true
+  }
+
+  /** 关闭：停传输、清空待处理（等待方收到 runtime-error 避免悬挂）。 */
+  async close() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    this.heartbeatTimer = undefined
+    await this.fileTransfer?.close()
+    for (const pending of this.pending.values()) pending.resolve({ ok: false, code: 'runtime-error' })
+    this.pending.clear()
+    for (const item of this.queuedInvokes.values()) {
+      clearTimeout(item.timer)
+      item.resolve({ ok: false, code: 'runtime-error' })
+    }
+    this.queuedInvokes.clear()
+    for (const controller of this.runningInbound.values()) controller.abort()
+    this.runningInbound.clear()
+    this.peerTable.clear()
+    this.peerLastSeen.clear()
+    this.seenInbound.clear()
+    await this.transport.close()
+    this.started = false
+  }
+
+  /**
+   * 收信封：来源用传输层给的 from 覆盖；按 t 分派。
+   * 每一个 case 都不抛到传输层 —— 畸形/未知帧静默忽略。
+   */
+  async onEnvelope(from, envelope) {
+    const framed = decodeFedEnvelope(encodeFedEnvelope({ ...envelope, from }))
+    if (framed === undefined) return
+    // 任意合法帧都视作对端存活信号，刷新 lastSeen。
+    this.peerLastSeen.set(from, Date.now())
+    // 文件传输帧转交 FileTransferService（它只认 file-*，其它帧返回 false）。
+    if (typeof framed.t === 'string' && framed.t.startsWith('file-')) {
+      this.fileTransfer?.onEnvelope(from, framed)
+      return
+    }
+    if (framed.t === 'hello') {
+      const isNew = !this.peerTable.has(from)
+      this.peerTable.set(from, {
+        id: from, name: framed.name, online: true,
+        ...(framed.capabilities.length > 0 ? { capabilities: framed.capabilities } : {}),
+      })
+      // 只在**第一次**见到对方时回 hello（握手对称但收敛）——双方启动时的两次广播
+      // 各自触发一次回应，之后不再回，避免「你回我我回你」无限环。
+      if (isNew) {
+        await this.transport.send(from, {
+          v: 1, t: 'hello', from: this.identity.id,
+          name: this.identity.name, capabilities: this.identity.capabilities ?? [],
+        })
+      }
+      // 对端上线（首次 hello 或重连hello）：把离线期间排队的派活 flush 出去。
+      this.flushQueued(from)
+      return
+    }
+    if (framed.t === 'room') {
+      // target 限定：不是发给本机的就忽略（房间归属由对端 daemon 执法，本机只认投递目标）。
+      if (framed.target !== undefined && framed.target !== this.identity.id) return
+      const message = {
+        roomId: framed.roomId, peerId: from, text: framed.text,
+        sequence: framed.sequence, time: framed.time,
+      }
+      for (const listener of this.roomListeners) listener(message)
+      return
+    }
+    if (framed.t === 'invoke') {
+      await this.onInvoke(from, {
+        callId: framed.callId, target: this.identity.id,
+        capability: framed.capability,
+        ...(framed.params === undefined ? {} : { params: framed.params }),
+      })
+      return
+    }
+    if (framed.t === 'invoke-cancel') {
+      this.runningInbound.get(framed.callId)?.abort()
+      return
+    }
+    if (framed.t === 'invoke-event') {
+      const pending = this.pending.get(framed.callId)
+      if (pending === undefined || pending.target !== from) return
+      pending.emit(framed.event)
+      return
+    }
+    if (framed.t === 'invoke-done') {
+      const pending = this.pending.get(framed.callId)
+      if (pending === undefined || pending.target !== from) return
+      this.pending.delete(framed.callId)
+      pending.resolve(
+        framed.ok
+          ? { ok: true, ...(framed.result === undefined ? {} : { result: framed.result }) }
+          : { ok: false, code: framed.code ?? 'runtime-error' },
+      )
+    }
+  }
+
+  /** 入站派活：去重 → 执行 → 流式回传 → done。任何异常都收敛成固定码。 */
+  async onInvoke(from, request) {
+    if (!this.isPeerAllowed(from) || !this.isCapabilityAllowed(from, request.capability)) {
+      this.audit?.record(this.isPeerAllowed(from)
+        ? 'invoke-denied-capability' : 'invoke-denied-peer',
+      { peer: from, callId: request.callId, reason: request.capability })
+      void this.transport.send(from, {
+        v: 1, t: 'invoke-done', from: this.identity.id,
+        callId: request.callId, ok: false, code: 'capability-forbidden',
+      }).catch(() => {})
+      return
+    }
+    const now = Date.now()
+    if (this.seenInbound.has(request.callId)) return
+    this.seenInbound.set(request.callId, now)
+    // 有界化：超过上限或 TTL 的旧 callId 清掉，避免长跑进程内存无界增长。
+    for (const [id, ts] of this.seenInbound) {
+      if (now - ts > this.seenInboundTtlMs || this.seenInbound.size > this.seenInboundMax) {
+        this.seenInbound.delete(id)
+      }
+    }
+    const reply = (envelope) => { void this.transport.send(from, envelope) }
+    const controller = new AbortController()
+    this.runningInbound.set(request.callId, controller)
+    try {
+      const result = await this.executor.run(request, event => {
+        if (controller.signal.aborted) return // 取消后不再回传 chunk
+        reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
+      }, controller.signal)
+      reply({
+        v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
+        ok: result.ok,
+        ...(result.ok
+          ? (result.result === undefined ? {} : { result: result.result })
+          : { code: result.code }),
+      })
+    } catch {
+      reply({
+        v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
+        ok: false, code: 'runtime-error',
+      })
+    } finally {
+      this.runningInbound.delete(request.callId)
+    }
+  }
+}

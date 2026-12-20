@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "联邦协同",
+    "description": "在输入框正下方（conversation.composer.dock 中的「联邦网络」条目）显示一枚紧凑胶囊：状态点 + 已连接节点数。点开面板可查看 peer 列表、输入任务并派给对端 DSH agent 真正执行，结果显示在面板里。需在 cordis.patch.yml 配置 peerId/listenPort/allowedPeers 及模型；未配置时胶囊显示「未启用」，不展示虚构节点。关闭插件后胶囊消失，输入框其余部分不受影响。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

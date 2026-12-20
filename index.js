@@ -1,0 +1,757 @@
+/**
+ * dsh-federation —— 协同（联邦派活）插件 · Host 半。
+ *
+ * 把「多个 DSH 服务端互相派活、互相通信」的能力收拢到本插件，自包含：
+ *   - 本机联邦 daemon（hello 握手 / peer 注册表 / 点对点派活 / 房间广播）；
+ *   - 真实 TCP 传输（NDJSON over socket，peerId 身份，不靠 IP）；
+ *   - 真实 agent 执行器（本机 DSH agent 真正执行对端派来的活）；
+ *   - REST 面（/federation/*）给 Client 半面板读状态、派活。
+ *
+ * 不依赖 dsh-remote-bridge 的任何设施——这是本插件独立加载的关键。
+ * 全部资源注册在 ctx.effect 下，插件卸载即清理（ daemon.stop / 路由 disposer / 定时器）。
+ */
+
+import { FederationDaemon } from './host/daemon.js'
+import { LocalTcpTransport } from './host/local-transport.js'
+import { IrohTransport } from './host/iroh-transport.js'
+import { RendezvousClient } from './host/rendezvous-client.js'
+import { GitRendezvousClient, loadToken } from './host/git-rendezvous.js'
+import { MeshTransport, MeshManager } from './host/mesh-transport.js'
+import { RoomStore } from './host/room-store.js'
+import { InvokeStore } from './host/invoke-store.js'
+import { AuditLog } from './host/audit-log.js'
+import { createAgentExecutor } from './host/executor.js'
+import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
+import { readFile as fsReadFile } from 'node:fs/promises'
+import path from 'node:path'
+
+// webServer 是硬依赖：REST 面给面板读状态、派活。声明 inject 才能访问 ctx.webServer。
+export const inject = ['webServer', 'agentLoop']
+
+/**
+ * 插件 Config 在 cordis.patch.yml 的 config: 块里配，原样传入 apply 第二参：
+ *   peerId / name / listenPort / allowedPeers[] / dialHost / dialPort /
+ *   provider / model / reasoningEffort / cwd / timeoutMs
+ * 这里不声明 Config schema —— cordis 的 Config 用 zod DSL，插件不声明时 config 原样传入，
+ * 由下面的 apply 自己校验（缺 peerId/listenPort 就显式不启用）。
+ */
+
+const json = (res, code, body) => {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+const readBody = req => new Promise((resolve, reject) => {
+  const chunks = []
+  req.on('data', c => {
+    chunks.push(c)
+    if (Buffer.concat(chunks).length > 64 * 1024) { reject(new Error('payload-too-large')); req.destroy() }
+  })
+  req.on('end', () => {
+    try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) } catch { reject(new Error('invalid-json')) }
+  })
+  req.on('error', reject)
+})
+
+export function apply(ctx, config = {}) {
+  const startedAtMs = Date.now()
+  const peerId = typeof config.peerId === 'string' && config.peerId ? config.peerId : ''
+  const listenPort = Number(config.listenPort) || 0
+  const name = typeof config.name === 'string' && config.name ? config.name : 'DSH'
+  const mode = config.transportMode === 'iroh' ? 'iroh'
+    : config.transportMode === 'mesh' ? 'mesh' : 'direct'
+  const authToken = typeof config.authToken === 'string' ? config.authToken : ''
+  const listenHost = typeof config.listenHost === 'string' && config.listenHost ? config.listenHost : '127.0.0.1'
+  const irohRole = config.irohRole === 'dial' ? 'dial' : 'serve'
+  const irohTicket = typeof config.irohTicket === 'string' ? config.irohTicket.trim() : ''
+  const irohBinary = typeof config.irohBinary === 'string' ? config.irohBinary.trim() : ''
+  const irohLocalPort = Number(config.irohLocalPort) || 0
+  const irohRelayMode = typeof config.irohRelayMode === 'string' ? config.irohRelayMode.trim() : ''
+  const irohRelayUrl = typeof config.irohRelayUrl === 'string' ? config.irohRelayUrl.trim() : ''
+  const irohTicketTimeoutMs = Number(config.irohTicketTimeoutMs) || 20000
+  const rendezvousUrl = typeof config.rendezvousUrl === 'string' ? config.rendezvousUrl.trim() : ''
+  const rendezvousNetwork = typeof config.rendezvousNetwork === 'string' ? config.rendezvousNetwork.trim() : ''
+  const rendezvousToken = typeof config.rendezvousToken === 'string' ? config.rendezvousToken.trim() : ''
+  const rendezvousTtlMs = Number(config.rendezvousTtlMs) || 60000
+  const rendezvousPollMs = Number(config.rendezvousPollMs) || 1500
+  const rendezvousWaitMs = Number(config.rendezvousWaitMs) || 120000
+  // rendezvousBackend: http（默认，常驻会合服务）| git（私有仓库交换）
+  const rendezvousBackend = config.rendezvousBackend === 'git' ? 'git' : 'http'
+  const gitPlatform = config.gitPlatform === 'github' ? 'github'
+    : config.gitPlatform === 'atomgit' ? 'atomgit' : 'gitee'
+  const gitOwner = typeof config.gitOwner === 'string' ? config.gitOwner.trim() : ''
+  const gitRepo = typeof config.gitRepo === 'string' && config.gitRepo.trim() ? config.gitRepo.trim() : 'federation-RENDEZVOUS'
+  const gitBranch = typeof config.gitBranch === 'string' && config.gitBranch.trim() ? config.gitBranch.trim() : 'master'
+  const gitDir = typeof config.gitDir === 'string' && config.gitDir.trim() ? config.gitDir.trim() : 'tickets'
+  const gitTokenFile = typeof config.gitTokenFile === 'string' ? config.gitTokenFile.trim() : ''
+  const gitTokenLoaded = loadToken({
+    platform: gitPlatform, env: process.env, tokenFile: gitTokenFile,
+    explicitToken: config.gitToken,
+  })
+  const gitPollMs = Number(config.gitPollMs) || 30000
+  const gitHeartbeatMs = Number(config.gitHeartbeatMs) || 120000
+  const gitTtlMs = Number(config.gitTtlMs) || 300000
+  const gitWaitMs = Number(config.gitWaitMs) || rendezvousWaitMs
+
+  // 安全审计：只记事件与事实，不记令牌/密钥/prompt 全文。留空目录则禁用。
+  const audit = new AuditLog({
+    dir: config.auditLogDir, maxLines: config.auditMaxLines || 2000,
+    logger: msg => ctx.logger?.info?.(msg),
+  })
+
+  const rendezvous = new RendezvousClient({
+    url: rendezvousUrl, network: rendezvousNetwork, token: rendezvousToken,
+    logger: msg => ctx.logger?.info?.(msg),
+  })
+  const gitRv = new GitRendezvousClient({
+    platform: gitPlatform, owner: gitOwner, repo: gitRepo, branch: gitBranch, dir: gitDir,
+    token: gitTokenLoaded.token, hostId: config.hostId,
+    pollMs: gitPollMs, heartbeatMs: gitHeartbeatMs, ttlMs: gitTtlMs, timeoutMs: gitWaitMs,
+    logger: msg => ctx.logger?.info?.(msg),
+  })
+  const discovery = rendezvousBackend === 'git' ? gitRv : rendezvous
+
+  // 直连要 peerId+listenPort；iroh serve 要 listenPort；iroh dial 要静态 ticket 或会合；
+  // mesh 要 listenPort + 会合服务（每个节点都 serve 并从会合发现其他节点）。
+  const dialCanDiscover = irohRole === 'dial' && discovery.configured
+  const meshReady = !!listenPort && discovery.configured
+  const ready = mode === 'direct' ? !!listenPort
+    : mode === 'mesh' ? meshReady
+      : (irohRole === 'dial' ? (!!irohTicket || dialCanDiscover) : !!listenPort)
+  if (!peerId || !ready) {
+    ctx.logger?.warn?.('[federation] peerId/listenPort 未配置，协同 daemon 未启用')
+    return
+  }
+
+  // allowedPeers 是显式白名单（空数组 = 拒绝所有 peer），不隐式放行。
+  const allowedPeers = Array.isArray(config.allowedPeers) ? config.allowedPeers : []
+  const shared = {
+    peerId, allowedPeers, authToken, audit,
+    logger: msg => ctx.logger?.info?.(msg),
+  }
+  let meshManager
+  const transport = mode === 'mesh'
+      ? (() => {
+          const mesh = new MeshTransport({ peerId, logger: shared.logger })
+          // 本节点作为 serve：公布自己的 ticket，接受其他节点拨入。
+          const serve = new IrohTransport({
+            ...shared, listenPort,
+            irohRole: 'serve', irohBinary, irohRelayMode, irohRelayUrl, irohTicketTimeoutMs,
+          })
+          mesh.attach(serve)
+          // 每个发现的 peer 动态建一条 dial；ticket 变化时经 provider 重新发现。
+          meshManager = new MeshManager({
+            mesh, discovery, allowedPeers, selfId: peerId,
+            pollMs: Number(config.meshPollMs) || 15000,
+            logger: shared.logger,
+            makeDialTransport: peer => new IrohTransport({
+              ...shared, irohRole: 'dial', irohBinary, irohLocalPort: 0,
+              irohRelayMode, irohRelayUrl, irohTicketTimeoutMs,
+              irohTicket: peer.ticket,
+              irohTicketProvider: async () => {
+                const fresh = await discovery.waitForPeer({
+                  exclude: peer.peerId, timeoutMs: gitWaitMs, pollMs: rendezvousPollMs,
+                })
+                return fresh.ticket
+              },
+            }),
+          })
+          // 暴露 serve 的 ticket 给 REST 与登记逻辑。
+          mesh.serveTicket = () => serve.ticket
+          mesh.close = async () => { await meshManager.close(); await MeshTransport.prototype.close.call(mesh) }
+          return mesh
+        })()
+      : mode === 'iroh'
+      ? new IrohTransport({
+          ...shared,
+          listenPort,
+          irohRole, irohTicket, irohBinary, irohLocalPort,
+          irohRelayMode, irohRelayUrl, irohTicketTimeoutMs,
+          ...(config.autoReconnect === false ? { autoReconnect: false } : {}),
+          ...(config.peerDownMs ? { peerDownMs: Number(config.peerDownMs) } : {}),
+          ...(config.reconnectBackoffMs ? { reconnectBackoffMs: Number(config.reconnectBackoffMs) } : {}),
+          ...(irohRole === 'dial' && !irohTicket && dialCanDiscover
+            ? {
+                irohTicketProvider: async () => {
+                  const peer = await discovery.waitForPeer({
+                    exclude: peerId,
+                    timeoutMs: rendezvousBackend === 'git' ? gitWaitMs : rendezvousWaitMs,
+                    pollMs: rendezvousPollMs,
+                  })
+                  return peer.ticket
+                },
+              }
+            : {}),
+        })
+    : new LocalTcpTransport({
+        ...shared,
+        listenPort,
+        listenHost,
+        ...(config.sharedSecret ? { sharedSecret: String(config.sharedSecret) } : {}),
+        ...(config.dialHost && config.dialPort
+          ? { dialTo: { host: config.dialHost, port: Number(config.dialPort) } }
+          : {}),
+      })
+
+  // 运行时可调的默认模型：配置给初值，REST /federation/model 可在不重载插件的情况下调整。
+  const runtimeModel = {
+    provider: typeof config.provider === 'string' ? config.provider.trim() : '',
+    model: typeof config.model === 'string' ? config.model.trim() : '',
+    reasoningEffort: typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '',
+  }
+  const agentConfig = {
+    ...(runtimeModel.provider ? { provider: runtimeModel.provider } : {}),
+    ...(runtimeModel.model ? { model: runtimeModel.model } : {}),
+    ...(runtimeModel.reasoningEffort ? { reasoningEffort: runtimeModel.reasoningEffort } : {}),
+    ...(config.cwd ? { cwd: config.cwd } : {}),
+    ...(config.timeoutMs ? { timeoutMs: Number(config.timeoutMs) } : {}),
+  }
+  // 派活历史：入站也记一份，与出站对齐，健康诊断与 /invoke/history 共用。
+  const invokeStore = new InvokeStore({
+    dir: config.invokeStoreDir, maxLines: config.invokeMaxLines || 1000,
+    logger: msg => ctx.logger?.info?.(msg),
+  })
+  const rawExecutor = createAgentExecutor(ctx, agentConfig)
+  const executor = {
+    async run(request, emit, signal) {
+      const startedAt = Date.now()
+      const chunks = []
+      const result = await rawExecutor.run(request, event => {
+        if (event?.kind === 'chunk' && typeof event.text === 'string') chunks.push(event.text)
+        emit(event)
+      }, signal)
+      const endedAt = Date.now()
+      invokeStore.append({
+        callId: request.callId, direction: 'inbound', target: request.target ?? '',
+        capability: request.capability, startedAt, endedAt, durationMs: endedAt - startedAt,
+        status: result.ok ? 'ok' : 'failed',
+        ...(result.code ? { code: result.code } : {}),
+        prompt: request.params?.prompt ?? '',
+        text: result.ok ? (result.result?.text ?? chunks.join('')) : '',
+      })
+      return result
+    },
+  }
+
+  // 跨主机文件传输：默认落在工作区 federation-files（显式配置可改），不用 /tmp。
+  const fileTransfer = new FileTransferService({
+    transport,
+    identity: { id: peerId, name },
+    dir: config.fileTransferDir === undefined ? 'federation-files' : config.fileTransferDir,
+    maxFileBytes: Number(config.fileTransferMaxBytes) || FILE_MAX_BYTES,
+    chunkBytes: Number(config.fileTransferChunkBytes) || FILE_CHUNK_BYTES,
+    isPeerAllowed: id => allowedPeers.includes(id),
+    audit,
+    logger: msg => ctx.logger?.info?.(msg),
+  })
+
+  const daemon = new FederationDaemon({
+    identity: { id: peerId, name, online: true, capabilities: ['agent'] },
+    transport,
+    executor,
+    fileTransfer,
+    isPeerAllowed: id => allowedPeers.includes(id),
+    audit,
+    queueOffline: config.queueOffline === true,
+    peerCapabilities: (config.peerCapabilities && typeof config.peerCapabilities === 'object')
+      ? config.peerCapabilities : {},
+    invokeTimeoutMs: Number(config.timeoutMs) || 90000,
+    ...(config.heartbeatMs ? { heartbeatMs: Number(config.heartbeatMs) } : {}),
+    ...(config.peerTtlMs ? { peerTtlMs: Number(config.peerTtlMs) } : {}),
+    ...(config.seenInboundMax ? { seenInboundMax: Number(config.seenInboundMax) } : {}),
+  })
+
+  ctx.effect(() => {
+    void daemon.start().then(() => {
+      if (meshManager) void meshManager.start().catch(err => ctx.logger?.warn?.(`[federation] mesh 启动失败: ${err.message}`))
+    })
+    return async () => { await daemon.close() }
+  }, 'federation.daemon')
+
+  // iroh serve / mesh 节点：ticket 异步生成，登记到会合服务并按 TTL/2 心跳续约；
+  // 这样 NAT 后的 dial 端才能不靠手抄、自动发现对端 ticket。
+  if ((mode === 'iroh' && irohRole === 'serve' || mode === 'mesh') && discovery.configured) {
+    ctx.effect(() => {
+      let stopped = false
+      let timer
+      const pump = async () => {
+        if (stopped) return
+        const ticket = mode === 'mesh' ? (transport.serveTicket?.() ?? '') : transport.ticket
+        if (ticket) {
+          try {
+            if (rendezvousBackend === 'git') {
+              await gitRv.announce(peerId, name, ticket, ['agent'])
+            } else {
+              await rendezvous.announce(peerId, name, ticket, ['agent'])
+            }
+          } catch (err) { ctx.logger?.warn?.(`[federation] rendezvous announce 失败: ${err.message}`) }
+        }
+        const interval = rendezvousBackend === 'git'
+          ? gitRv.nextPollMs()
+          : Math.max(5000, Math.floor(rendezvousTtlMs / 2))
+        if (!stopped) timer = setTimeout(pump, interval)
+      }
+      void pump()
+      return () => {
+        stopped = true
+        if (timer) clearTimeout(timer)
+        if (rendezvousBackend === 'git') void gitRv.withdraw()
+        else void rendezvous.withdraw(peerId)
+      }
+    }, 'federation.rendezvous')
+  }
+
+  // 派活：收集 chunk 供一次性 REST 返回；emit 回调把 chunk 实时推给 SSE 流。
+  // 无论走哪条路径，都把这次派活记入历史（成功/失败/取消/耗时）。
+  const invoke = async (target, capability, params, emit, callIdOverride) => {
+    const callId = callIdOverride || `web-${crypto.randomUUID()}`
+    const startedAt = Date.now()
+    const chunks = []
+    // 单次 params 显式给的 provider/model/effort 优先；否则注入当前运行时默认值。
+    const mergedParams = (capability === 'agent' && params && typeof params === 'object' && !Array.isArray(params))
+      ? {
+          ...params,
+          provider: typeof params.provider === 'string' && params.provider.trim()
+            ? params.provider : runtimeModel.provider,
+          model: typeof params.model === 'string' && params.model.trim()
+            ? params.model : runtimeModel.model,
+          reasoningEffort: typeof params.reasoningEffort === 'string' && params.reasoningEffort.trim()
+            ? params.reasoningEffort : runtimeModel.reasoningEffort,
+        }
+      : params
+    const resultP = daemon.invoke({
+      callId, target, capability,
+      ...(mergedParams === undefined ? {} : { params: mergedParams }),
+    }, event => {
+      if (event?.kind === 'chunk' && typeof event.text === 'string') {
+        chunks.push(event.text)
+        emit?.(event)
+      }
+    })
+    const result = await resultP
+    const endedAt = Date.now()
+    const text = result.ok ? (result.result?.text ?? chunks.join('')) : ''
+    invokeStore.append({
+      callId, direction: 'outbound', target, capability,
+      startedAt, endedAt, durationMs: endedAt - startedAt,
+      status: result.ok ? 'ok' : 'failed',
+      ...(result.code ? { code: result.code } : {}),
+      prompt: params?.prompt ?? '', text,
+    })
+    if (!result.ok) return { ok: false, code: result.code, callId }
+    return {
+      ok: true,
+      text,
+      sessionId: result.result?.sessionId,
+      model: result.result?.model ?? null,
+      provider: result.result?.provider ?? null,
+      reasoningEffort: result.result?.reasoningEffort ?? null,
+      contextChars: result.result?.contextChars ?? 0,
+      resumed: result.result?.resumed === true,
+      callId,
+    }
+  }
+
+  // 房间消息：内存环形缓冲（面板即时读）+ JSONL 持久化（重启可回放）。
+  const roomMessages = []
+  const roomMax = 200
+  const roomStore = new RoomStore({
+    dir: config.roomStoreDir, maxLines: config.roomMaxLines || 2000,
+    logger: msg => ctx.logger?.info?.(msg),
+  })
+  const pushRoom = message => {
+    roomMessages.push(message)
+    if (roomMessages.length > roomMax) roomMessages.splice(0, roomMessages.length - roomMax)
+    roomStore.append(message.roomId ?? 'default', message)
+  }
+
+  ctx.effect(() => {
+    const offPeers = ctx.webServer.register({
+      kind: 'exact', path: '/federation/peers',
+        handler: (_req, res) => json(res, 200, {
+          peers: daemon.peers(),
+          available: true,
+          self: { id: peerId, name, capabilities: ['agent'] },
+          transport: {
+            mode,
+            ...(mode === 'direct' ? { listenHost, listenPort }
+              : mode === 'mesh' ? { role: 'mesh', listenPort, dials: meshManager?.dials.size ?? 0 }
+                : { role: irohRole, ...(irohRole === 'serve' ? { listenPort } : { irohLocalPort }) }),
+            ...(mode === 'iroh' || mode === 'mesh' ? {
+              rendezvous: {
+                enabled: discovery.configured,
+                backend: rendezvousBackend,
+                ...(rendezvousBackend === 'git'
+                  ? { owner: gitOwner, repo: gitRepo, hostId: gitRv.hostId, hostIdSource: gitRv.hostIdSource }
+                  : { network: rendezvousNetwork }),
+              },
+            } : {}),
+          },
+        }),
+    })
+    const offIroh = ctx.webServer.register({
+      kind: 'exact', path: '/federation/iroh-ticket',
+      handler: (_req, res) => {
+        const active = mode === 'mesh' || (mode === 'iroh' && irohRole === 'serve')
+        json(res, 200, {
+          available: active,
+          ticket: active ? ((mode === 'mesh' ? transport.serveTicket?.() : transport.ticket) || null) : null,
+          role: mode === 'mesh' ? 'mesh' : irohRole,
+        })
+      },
+    })
+    const offRoom = daemon.subscribeRoom(pushRoom)
+    const offRoomSend = ctx.webServer.register({
+      kind: 'exact', path: '/federation/room/send',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const roomId = typeof body.roomId === 'string' && body.roomId ? body.roomId : 'default'
+          const text = typeof body.text === 'string' ? body.text : ''
+          const target = typeof body.target === 'string' && body.target ? body.target : undefined
+          if (!text) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+          const result = await daemon.roomSend({ roomId, text, ...(target ? { target } : {}) })
+          if (result.ok) pushRoom(result.message) // 本机也看到自己发的
+          json(res, result.ok ? 200 : 400, result)
+        } catch (err) {
+          const code = err?.message === 'payload-too-large' ? 'payload-too-large' : 'invalid-params'
+          json(res, 400, { ok: false, code })
+        }
+      },
+    })
+    const offRoomMessages = ctx.webServer.register({
+      kind: 'exact', path: '/federation/room/messages',
+      handler: (req, res) => {
+        const u = new URL(req.url ?? '/', 'http://localhost')
+        const roomId = u.searchParams.get('roomId') ?? 'default'
+        const replay = u.searchParams.get('replay') === '1'
+        // replay=1 从磁盘回放（重启后仍在）；否则给内存里的近期消息。
+        const messages = replay ? roomStore.read(roomId) : roomMessages.slice()
+        json(res, 200, { messages, persisted: roomStore.enabled, roomId })
+      },
+    })
+    const offRoomRooms = ctx.webServer.register({
+      kind: 'exact', path: '/federation/room/rooms',
+      handler: (_req, res) => json(res, 200, { rooms: roomStore.rooms() }),
+    })
+    const offInvoke = ctx.webServer.register({
+      kind: 'exact', path: '/federation/invoke',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const target = typeof body.target === 'string' ? body.target : ''
+          const capability = typeof body.capability === 'string' ? body.capability : 'agent'
+          const params = body.params
+          if (!target) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+          const result = await invoke(target, capability, params)
+          json(res, result.ok ? 200 : 400, result)
+        } catch (err) {
+          const code = err?.message === 'payload-too-large' ? 'payload-too-large' : 'invalid-params'
+          json(res, 400, { ok: false, code })
+        }
+      },
+    })
+
+    // 取消一次在途派活：本地停止等待 + 通知对端中止执行/停止回传。
+    const offCancel = ctx.webServer.register({
+      kind: 'exact', path: '/federation/invoke/cancel',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const callId = typeof body.callId === 'string' ? body.callId : ''
+          const ok = callId ? daemon.cancel(callId) : false
+          json(res, ok ? 200 : 404, { ok, ...(ok ? {} : { code: 'not-found' }) })
+        } catch { json(res, 400, { ok: false, code: 'invalid-params' }) }
+      },
+    })
+
+    // 派活历史：磁盘回放（重启仍在）+ 过滤 + 统计。
+    const offHistory = ctx.webServer.register({
+      kind: 'exact', path: '/federation/invoke/history',
+      handler: (req, res) => {
+        const u = new URL(req.url ?? '/', 'http://localhost')
+        const q = u.searchParams
+        const records = invokeStore.read({
+          limit: Number(q.get('limit')) || 100,
+          ...(q.get('direction') ? { direction: q.get('direction') } : {}),
+          ...(q.get('target') ? { target: q.get('target') } : {}),
+          ...(q.get('status') ? { status: q.get('status') } : {}),
+        })
+        json(res, 200, { records, persisted: invokeStore.enabled, stats: invokeStore.stats() })
+      },
+    })
+
+    // 批量派活：一次发给多个节点，各自独立结算（一个失败不影响其他）。
+    const offBatch = ctx.webServer.register({
+      kind: 'exact', path: '/federation/invoke/batch',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const targets = Array.isArray(body.targets)
+            ? body.targets.filter(t => typeof t === 'string' && t) : []
+          const capability = typeof body.capability === 'string' ? body.capability : 'agent'
+          if (!targets.length) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+          const settled = await Promise.allSettled(
+            targets.map(t => invoke(t, capability, body.params)))
+          const results = targets.map((target, i) => {
+            const s = settled[i]
+            return { target, ...(s.status === 'fulfilled'
+              ? s.value : { ok: false, code: 'runtime-error' }) }
+          })
+          json(res, 200, { results, anyOk: results.some(r => r.ok) })
+        } catch (err) {
+          const code = err?.message === 'payload-too-large' ? 'payload-too-large' : 'invalid-params'
+          json(res, 400, { ok: false, code })
+        }
+      },
+    })
+
+    // 流式派活：SSE 逐 chunk 推送，结束发一条 kind=done；取消走 /invoke/cancel。
+    const offStream = ctx.webServer.register({
+      kind: 'exact', path: '/federation/invoke/stream',
+      handler: async (req, res) => {
+        let body
+        try { body = await readBody(req) }
+        catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+        const target = typeof body.target === 'string' ? body.target : ''
+        if (!target) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+        const capability = typeof body.capability === 'string' ? body.capability : 'agent'
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        })
+        const send = event => { res.write(`data: ${JSON.stringify(event)}\n\n`) }
+        try {
+          const callId = `web-${crypto.randomUUID()}`
+          send({ kind: 'start', target, callId })
+          const result = await invoke(target, capability, body.params, event => {
+            if (event?.kind === 'chunk') send({ kind: 'chunk', text: event.text })
+          }, callId)
+          send({ kind: 'done', ...result })
+        } catch {
+          send({ kind: 'done', ok: false, code: 'runtime-error' })
+        } finally {
+          res.end()
+        }
+      },
+    })
+
+    // 健康诊断：传输/peer/会合/任务/房间 + 启动时长，一站式可观测入口。
+    const offHealth = ctx.webServer.register({
+      kind: 'exact', path: '/federation/health',
+      handler: (_req, res) => {
+        const peers = daemon.peers()
+        json(res, 200, {
+          available: true,
+          peerId, name, mode,
+          uptimeMs: Date.now() - startedAtMs,
+          transport: {
+            mode,
+            ...(mode === 'direct' ? { listenHost, listenPort }
+              : mode === 'mesh' ? { role: 'mesh', listenPort, dials: meshManager?.dials.size ?? 0 }
+                : { role: irohRole, ...(irohRole === 'serve' ? { listenPort } : { irohLocalPort }) }),
+          },
+          peers: { count: peers.length, online: peers.filter(p => p.online).length, list: peers },
+          ...(mode === 'iroh' || mode === 'mesh' ? {
+            rendezvous: {
+              enabled: discovery.configured, backend: rendezvousBackend,
+              ...(rendezvousBackend === 'git'
+                ? { owner: gitOwner, repo: gitRepo, hostId: gitRv.hostId }
+                : { network: rendezvousNetwork }),
+            },
+          } : {}),
+          tasks: {
+            pending: daemon.pending.size,
+            queued: daemon.queuedInvokes.size,
+            runningInbound: daemon.runningInbound.size,
+            ...invokeStore.stats(),
+          },
+          room: {
+            buffered: roomMessages.length, persisted: roomStore.enabled, rooms: roomStore.rooms(),
+          },
+          fileTransfer: fileTransfer.stats(),
+          invokeHistoryPersisted: invokeStore.enabled,
+          audit: { persisted: audit.enabled, stats: audit.stats() },
+        })
+      },
+    })
+
+    // 安全审计：只记事实（拒绝的 hello / 畸形帧 / 派活拒绝 / 取消 / 超时）。
+    const offAudit = ctx.webServer.register({
+      kind: 'exact', path: '/federation/audit',
+      handler: (req, res) => {
+        const q = new URL(req.url ?? '/', 'http://localhost').searchParams
+        const records = audit.read({
+          limit: Number(q.get('limit')) || 100,
+          ...(q.get('event') ? { event: q.get('event') } : {}),
+          ...(q.get('peer') ? { peer: q.get('peer') } : {}),
+        })
+        json(res, 200, { records, persisted: audit.enabled, stats: audit.stats() })
+      },
+    })
+
+    // 配置诊断：逐项体检，给可执行的修复建议，降低排障成本。
+    const offDiagnostics = ctx.webServer.register({
+      kind: 'exact', path: '/federation/diagnostics',
+      handler: (_req, res) => {
+        const checks = []
+        const add = (name, level, message, fix) => checks.push({
+          name, level, message, ...(fix ? { fix } : {}),
+        })
+        add('peerId', peerId ? 'ok' : 'error',
+          peerId ? `peerId=${peerId}` : '未配置 peerId，daemon 不会启用', '配置 peerId')
+        add('listenPort', listenPort ? 'ok' : 'error',
+          listenPort ? `listenPort=${listenPort}` : '未配置监听端口', '配置 listenPort（非 0）')
+        add('allowedPeers', allowedPeers.length ? 'ok' : 'warn',
+          allowedPeers.length ? `白名单 ${allowedPeers.length} 个 peer` : '白名单为空，将拒绝所有 peer',
+          allowedPeers.length ? undefined : '在 allowedPeers 列出对端 peerId')
+        add('transport', 'ok', `transportMode=${mode}${mode === 'iroh' ? `:${irohRole}` : ''}`)
+        if (mode === 'direct' && listenHost !== '127.0.0.1') {
+          add('authToken', authToken ? 'ok' : 'error',
+            authToken ? '非回环监听已设 authToken' : '非回环监听未设 authToken，任何人都可连入',
+            '配置 authToken 或改回 listenHost=127.0.0.1')
+        } else if ((mode === 'iroh' || mode === 'mesh') && !authToken) {
+          add('authToken', 'warn', 'iroh/mesh 模式未设 authToken（隧道自带加密，但联邦层无身份绑定）')
+        } else {
+          add('authToken', 'ok', authToken ? '已配置 authToken' : '回环监听，无需 authToken')
+        }
+        if (config.sharedSecret && mode !== 'direct') {
+          add('sharedSecret', 'warn', 'sharedSecret 只对 direct 生效；iroh/mesh 隧道已自带加密')
+        }
+        if ((mode === 'iroh' || mode === 'mesh') && !discovery.configured) {
+          add('rendezvous', 'warn', '跨网段模式未配置会合服务，NAT 后端无法自动交换 ticket',
+            '配置 rendezvousBackend=http|git 及对应参数')
+        }
+        add('daemon', daemon.started ? 'ok' : 'error',
+          daemon.started ? 'daemon 已启动' : 'daemon 未启动', '检查 peerId/listenPort 后重载插件')
+        const peers = daemon.peers()
+        add('peers', peers.length ? 'ok' : 'warn',
+          peers.length ? `已连接 ${peers.length} 个 peer` : '暂无已连接 peer（对端可能未启动或白名单不匹配）')
+        add('audit', audit.enabled ? 'ok' : 'warn',
+          audit.enabled ? '安全审计已落盘' : '审计未落盘（auditLogDir 留空）',
+          audit.enabled ? undefined : '配置 auditLogDir')
+        add('defaultModel', 'ok',
+          `默认 provider=${runtimeModel.provider || '(宿主)'} model=${runtimeModel.model || '(宿主默认)'} effort=${runtimeModel.reasoningEffort || '(宿主)'}`)
+        add('fileTransfer', fileTransfer.enabled ? 'ok' : 'warn',
+          fileTransfer.enabled
+            ? `接收目录已配置，单文件上限 ${Math.round(fileTransfer.maxFileBytes / 1024 / 1024)}MB`
+            : 'fileTransferDir 为空，跨主机文件传输不可用',
+          fileTransfer.enabled ? undefined : '配置 fileTransferDir（如 federation-files）')
+        const errors = checks.filter(c => c.level === 'error').length
+        const warnings = checks.filter(c => c.level === 'warn').length
+        json(res, 200, {
+          healthy: errors === 0, errors, warnings, checks,
+          summary: { peerId, mode, peers: peers.length, pending: daemon.pending.size, queued: daemon.queuedInvokes.size },
+        })
+      },
+    })
+
+    // 默认模型：读当前值；POST 可在不重载插件的情况下调整（单次派活仍可用 params 覆盖）。
+    const offModel = ctx.webServer.register({
+      kind: 'exact', path: '/federation/model',
+      handler: async (req, res) => {
+        if (req.method === 'POST') {
+          try {
+            const body = await readBody(req)
+            for (const key of ['provider', 'model', 'reasoningEffort']) {
+              if (typeof body[key] === 'string') {
+                runtimeModel[key] = body[key].trim().slice(0, 64)
+              }
+            }
+          } catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+        }
+        json(res, 200, {
+          ok: true,
+          provider: runtimeModel.provider || 'deepseek-official',
+          model: runtimeModel.model || null,
+          reasoningEffort: runtimeModel.reasoningEffort || null,
+          note: '单次派活可用 params.model/provider/reasoningEffort 覆盖',
+        })
+      },
+    })
+
+    // 跨主机文件传输：本机路径（或 base64 小内容）→ 对端；另给接收目录的读/删/取消。
+    const offFileSend = ctx.webServer.register({
+      kind: 'exact', path: '/federation/file/send',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const target = typeof body.target === 'string' ? body.target : ''
+          let name = typeof body.name === 'string' ? body.name : ''
+          let content
+          if (typeof body.path === 'string' && body.path.trim()) {
+            const p = path.resolve(body.path)
+            content = await fsReadFile(p)
+            if (!name) name = path.basename(p)
+          } else if (typeof body.content === 'string') {
+            content = Buffer.from(body.content, 'base64')
+          }
+          if (!Buffer.isBuffer(content)) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+          if (content.length > fileTransfer.maxFileBytes) {
+            json(res, 400, { ok: false, code: 'payload-too-large' }); return
+          }
+          const result = await fileTransfer.send({ target, name, content, mime: body.mime })
+          json(res, result.ok ? 200 : 400, result)
+        } catch (err) {
+          const code = err?.message === 'payload-too-large' ? 'payload-too-large' : 'invalid-params'
+          json(res, 400, { ok: false, code })
+        }
+      },
+    })
+    const offFileList = ctx.webServer.register({
+      kind: 'exact', path: '/federation/file/list',
+      handler: async (_req, res) => json(res, 200, {
+        available: fileTransfer.enabled,
+        files: await fileTransfer.list(),
+        stats: fileTransfer.stats(),
+      }),
+    })
+    const offFileDownload = ctx.webServer.register({
+      kind: 'exact', path: '/federation/file/download',
+      handler: async (req, res) => {
+        const name = new URL(req.url ?? '/', 'http://localhost').searchParams.get('name') ?? ''
+        const content = await fileTransfer.read(name)
+        if (!content) { json(res, 404, { ok: false, code: 'not-found' }); return }
+        const safe = path.basename(name)
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`,
+          'Content-Length': content.length,
+          'Cache-Control': 'no-store',
+        })
+        res.end(content)
+      },
+    })
+    const offFileCancel = ctx.webServer.register({
+      kind: 'exact', path: '/federation/file/cancel',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const ok = typeof body.transferId === 'string' && fileTransfer.cancel(body.transferId)
+          json(res, ok ? 200 : 404, { ok, ...(ok ? {} : { code: 'not-found' }) })
+        } catch { json(res, 400, { ok: false, code: 'invalid-params' }) }
+      },
+    })
+    const offFileRemove = ctx.webServer.register({
+      kind: 'exact', path: '/federation/file/remove',
+      handler: async (req, res) => {
+        try {
+          const body = await readBody(req)
+          const ok = typeof body.name === 'string' && await fileTransfer.remove(body.name)
+          json(res, ok ? 200 : 404, { ok, ...(ok ? {} : { code: 'not-found' }) })
+        } catch { json(res, 400, { ok: false, code: 'invalid-params' }) }
+      },
+    })
+
+    return () => {
+      offPeers(); offInvoke(); offCancel(); offHistory(); offBatch(); offStream(); offHealth()
+      offAudit(); offDiagnostics(); offModel()
+      offFileSend(); offFileList(); offFileDownload(); offFileCancel(); offFileRemove()
+      offIroh(); offRoom(); offRoomSend(); offRoomMessages(); offRoomRooms()
+    }
+  }, 'federation.rest')
+
+  ctx.logger?.info?.(`[federation] daemon ready: ${peerId} (${mode}${mode === 'iroh' ? `:${irohRole}` : ''})`)
+}

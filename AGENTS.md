@@ -1,0 +1,141 @@
+# AGENTS.md — dsh-federation 工程宪法
+
+> 本文件是每次会话**必然读到**的约定。规矩写在这里，不靠记忆、不靠口头。
+> 与姊妹仓库 `dsh-remote-bridge` / `dsh-Chat` 同源同制度，但按本项目（DSH 服务端插件 / 纯 JS / 自包含）裁剪。
+> **体积纪律**：只写命令、契约、触发词与一两行铁律；「说不清、要摆证据」的内容进 `docs/DETAIL.md` 与 `docs/DETAIL.zh.md`，这里只留指针。
+
+---
+
+## 0. 一分钟上手
+
+| 我想… | 先读 |
+|---|---|
+| 知道现在到哪了 | `README.md` §验证状态 |
+| 知道某文件/目录干什么 | §3 分层与边界 |
+| 加新能力 / 改协议面 | **先读 §1.1**：新能力优先走帧，REST 管理面只减不增 |
+| 改 wire 帧 | 先改 `docs/DETAIL.md` + `docs/DETAIL.zh.md` + 对应测试，再改实现 |
+| 改代码前避坑 | §6 坑位索引（名字 = 触发词 = 锚点） |
+| 发版 | §5 |
+| 某功能「一直不工作」 | 先跑 `node test/<name>.mjs`，再看 §6 |
+
+> **文档目录是开发事实来源**。聊天记录可以帮助讨论，但不得替代这里的状态与契约。
+> 调查报告一律写到工作区根 `调查报告-<主题>-<YYYYMMDD>.md`，不散落到仓库里。
+
+---
+
+## 1. 本项目是什么（一句话与边界）
+
+- **定位**：一个**自包含**的 DSH 插件，让多台 DSH 服务端互相派活、互相通信、互传文件。
+- **自包含的含义**：直接走 Cordis 宿主服务（`ctx.agentLoop` / `ctx.webServer` / `ctx.effect`），**不依赖 `dsh-remote-bridge` 的任何设施**——这是本插件能独立加载的关键。
+- **组成**：联邦 daemon（TCP + iroh/mesh/Git ticket 发现）、真实 agent 执行器、Web 面板、CLI、安全审计、跨主机文件传输。
+- **不做什么**：不跑内核、不做移动端 UI、不替代 `dsh-remote-bridge`；WebUI 面板是桌面端设置入口，不与 `dsh-web-mobile` 竞争。
+- **版本口径**：插件从 `0.0.1` 起发布；`engines.dsh` 是内核版本要求，与插件版本无关（当前 `^0.3.0-rc.3`）。
+
+### 1.1 两个协议面：帧优先，REST 只减不增
+
+| 面 | 长什么样 | 状态 |
+|---|---|---|
+| **联邦帧（新）** | `host/transport.js` 的 `FedEnvelope`；`invoke-*` / `file-*` / `room-*` / `hello` 等 | **首选；新能力的落点** |
+| **REST 管理面** | `/federation/*`（`index.js` 注册） | 只做本机管理、诊断、历史查询；能换成帧的按三步弃用 |
+
+**铁律**：
+1. 新增跨主机能力先走帧（复用 `host/transport.js` + `host/daemon.js` 路由），不要只加 REST。
+2. REST 只减不增。能换成帧的端点必须先在 `docs/DETAIL.md` + `docs/DETAIL.zh.md` 写替代帧与最早移除版本，再在 `CHANGELOG` 记一句。
+3. 换不掉的登记为例外：浏览器直连下载、需要 HTTP 语义的端点、管理面 `/federation/*`。例外清单写在 `docs/DETAIL.zh.md`。
+4. 失败只回固定码（`FedFailureCode` / `invalid-params` / `payload-too-large` / `checksum-mismatch` / `timeout` / `cancelled` / `runtime-error`），**绝不回显宿主绝对路径**。
+
+---
+
+## 2. 命令（本地唯一可信口径）
+
+```sh
+node test/<name>.mjs            # 单套 e2e（13 套）
+for t in test/*.mjs; do node "$t" || break; done   # 全量回归
+node --check <file>             # 语法检查（JS 无 typecheck，build 不查类型）
+npm pack --dry-run              # 发布前门禁：确认 files 覆盖 CLI/新模块
+npm publish                     # 发版（需用户明确同意）
+```
+
+**铁律**：
+- **提交前跑全量 e2e**，不是单套。13 套全绿且退出码 0 才算过。
+- **发版前必须 `npm pack --dry-run`**，确认 `cli.mjs` 与 `host/*.js` 等新文件在包内；漏一个就是「装包后功能不可用」。
+- 产物用 `npm pack`，**不用 `pnpm pack`**——本地产物与 npm 上那份的 shasum/integrity 必须一致。
+- 仓库无 `pnpm check`；`node --check` + e2e + `npm pack --dry-run` 就是三道门。
+- **禁止往 `/tmp` 写文件**（用户铁律）。落盘默认工作区 `federation-files` / `var/`。
+
+---
+
+## 3. 分层与边界
+
+```
+index.js                 ← 插件入口：配置、REST 管理面、diagnostics、panel inject
+client.js                ← Web 面板（React 胶囊 + popover），同源 fetch
+cli.mjs                  ← 命令行：status/health/.../model/file/ticket
+host/
+  daemon.js              ← 联邦状态机：peer 管理、invoke 路由、帧分发
+  transport.js           ← 传输层：TCP/WS 帧封装与 FedEnvelope typedef
+  executor.js            ← 真实 agent 执行器：session 续接、上下文注入、模型覆盖
+  file-transfer.js       ← 文件传输：分片/base64/sha256/安全落盘/manifest
+  audit-log.js           ← 安全审计：拒绝/畸形帧/取消/超时落盘
+  ...                    ← 其它适配层（iroh / mesh / git ticket / rendezvous）
+locale/*.json            ← 国际化文案
+docs/DETAIL.md / .zh.md  ← 协议与实现细节（改 wire 必须同步）
+test/*.mjs               ← e2e（13 套）
+```
+
+**铁律**：
+- `host/daemon.js` 是路由层不是业务层；字节细节放 `host/file-transfer.js` 这类专门模块，别往 daemon 里堆。
+- 改 wire schema 必须同步 `docs/DETAIL.md` + `docs/DETAIL.zh.md` + 对应测试 + `host/transport.js` typedef，四处一起。
+- 新增 `host/*.js` 或 `test/*.mjs` 必须同步 `README.md` 的文件清单与验证状态。
+
+---
+
+## 4. 测试纪律
+
+| 层 | 命令 | 说明 |
+|---|---|---|
+| 语法 | `node --check <file>` | 改动过的 JS 必跑 |
+| 单元/e2e | `node test/*.mjs` | 13 套；`context` / `file-transfer` 是新能力的核心回归 |
+| 打包 | `npm pack --dry-run` | 发布前最后一道闸 |
+| 真机 | 人工 | **单测绿 ≠ 行为对**；面板渲染、两台物理主机经公网 NAT 连通必须真机确认 |
+
+**铁律**：
+- 修 bug 必须带回归用例；不许为凑数加空断言。
+- `test/` 里启动的 daemon 必须能干净退出（dispose 全 effect/timer/socket）；残留进程导致 CI 假绿。
+- **改桥必测安全**：动传输/文件/鉴权任何判据，必须确认「文件名安全 / 体积上限 / sha256 校验 / 失败不回显路径 / 取消即时生效」仍有断言。
+- 安全性质必须写成可证伪的断言并有测试认领，不许写「已具备」而实际没有判据。
+
+---
+
+## 5. 发版纪律
+
+- 版本从 `0.0.1` 开始；语义化版本 `v0.0.1` tag 与 npm 版本号**同批**。
+- 顺序：`npm pack --dry-run` → 全量 e2e → `npm version 0.0.1`（或手工改 package.json）→ 本地 commit → **用户明确同意后** `npm publish` + git tag + push。
+- **禁止**：push / release / tag / 上传产物未经用户明确同意；本地 commit、构建、测试、写文档可直接做。
+- npm 包名 `dsh-federation`（无 scope）；仓库三远端：Gitee 主 + AtomGit 备 + GitHub 从站；GitHub 从站由镜像同步，不手工推。
+- 对外表述：「已合并」≠「已发布」≠「用户吃到了」，三态必须分清。公开文本只写事实，不写自封头衔。
+
+---
+
+## 6. 坑位索引（名字 = 触发词 = 锚点）
+
+- `cli.mjs 未进 files` — `package.json` 漏列则装包后 CLI 不存在，必须 `npm pack --dry-run` 查。
+- `禁写 /tmp` — 用户铁律，落盘到工作区。
+- `npm pack 与 pnpm pack` — 哈希口径不同，产物只用前者。
+- `build 不查类型` — JS 无 typecheck，`node --check` 兜底。
+- `测试 daemon 不 dispose` — 进程无法干净退出，CI 假绿。
+- `单帧 < 64KB` — file-chunk 原始 24KB / base64 32KB，超限会被传输层拒。
+- `文件名路径注入` — 拒绝任何 `/` `\` `..` 与控制字符；basename 之后不再放行。
+- `上下文有界` — 20 条 / 单条 2000 字 / 总量 16000 字，executor 层强制。
+- `sessionId 安全字符集` — `[A-Za-z0-9_-]{1,128}`，非法值退化为新 UUID。
+- `失败不回显路径` — 内核错误文本可能含宿主绝对路径，一律收敛成固定码。
+- `默认模型优先级` — 单次 params > 运行时 `/federation/model` > config > 宿主默认。
+- `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`。
+
+> 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
+
+---
+
+## 7. 制度来源
+
+本文件借鉴 `dsh-remote-bridge/AGENTS.md` 的制度设计（命令口径、坑位索引、发版纪律、对外表述三态），按本项目特色裁剪：本项目是纯 JS 自包含插件，无 typecheck / 无 pnpm check / 行数预算更松，故不设债务台账与 `@patch` 四要素，改以「帧优先、REST 只减不增、包内文件门禁」为核心。

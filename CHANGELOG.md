@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.0.1 (2026-12-20)
+
+First published release. From `0.0.1` the plugin is versioned independently of the DSH kernel (`engines.dsh` is the kernel requirement, currently `^0.3.0-rc.3`).
+
+- Self-contained federation daemon: `hello` handshake, `peerId` identity, `allowedPeers` whitelist, NDJSON over TCP, bounded inbound dedup, heartbeat and offline eviction.
+- Real agent executor via `ctx.agentLoop`; failures return fixed codes and never echo host paths.
+- Dispatch enhancements: cancel (`invoke-cancel` + `AbortSignal`), SSE streaming, batch dispatch, persisted history, health diagnostics.
+- Reliability: end-to-end timeout, offline queue with auto-flush.
+- Multi-host: iroh tunnel (cross-subnet NAT), rendezvous service, private Git repo rendezvous on Gitee/AtomGit/GitHub, full mesh with auto-takeover, room persistence, AES-256-GCM end-to-end encryption.
+- Hardening: security audit log, capability-level ACL, config diagnostics, CLI (`cli.mjs`).
+- Session context: `sessionId` resume, bounded `context` injection (20 messages / 2000 chars per item / 16000 chars total).
+- Runtime default model: `GET/POST /federation/model`, one-shot `params.model/provider/reasoningEffort` overrides.
+- Cross-host file transfer: `file-offer`/`file-chunk`/`file-done`/`file-cancel` frames, 24KB chunks, SHA-256 verification, 8MB cap, safe filename policy, REST upload/list/download/cancel/remove and panel "Files" tab.
+- Web panel: React capsule + popover (peers, dispatch, rooms, files), same-origin REST.
+- Documentation: `AGENTS.md` engineering constitution, `README.md` (Chinese) and `README_EN.md` (English), `docs/DETAIL.md` / `docs/DETAIL.zh.md`.
+- Verification: 13 e2e suites pass with EXIT=0; `npm pack --dry-run` confirms `cli.mjs` and `host/*.js` are packaged.
+
+Not verified in this release: panel rendering/clicks in a real browser (REST host auth uses a signed-cookie flow), and two physical hosts connected through public NAT.

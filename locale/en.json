@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Federation",
+    "description": "A compact capsule under the composer (the Federation entry in conversation.composer.dock): status dot + connected peer count. Open the popover to see peers, enter a task, and dispatch it to a peer DSH agent for real execution; results show inline. Requires peerId/listenPort/allowedPeers and a model in cordis.patch.yml; without config the capsule shows \"Not enabled\" and invents no peers. Disabling the plugin removes the capsule without affecting the rest of the composer.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "name": "dsh-federation",
+  "version": "0.0.1",
+  "private": false,
+  "type": "module",
+  "description": "Self-contained DSH plugin: federation dispatch, messaging and file transfer across DSH servers",
+  "keywords": ["dsh", "federation", "plugin", "agent", "iroh", "cross-host"],
+  "homepage": "https://gitee.com/westanke/dsh-federation#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitee.com/westanke/dsh-federation.git"
+  },
+  "bugs": {
+    "url": "https://gitee.com/westanke/dsh-federation/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./host/*": "./host/*",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cli.mjs",
+    "host/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "AGENTS.md",
+    "README_EN.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "scripts": {
+    "test": "for t in test/*.mjs; do node \"$t\" || exit 1; done"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}
