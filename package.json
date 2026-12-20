@@ -1,10 +1,17 @@
 {
   "name": "dsh-federation",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": false,
   "type": "module",
   "description": "Self-contained DSH plugin: federation dispatch, messaging and file transfer across DSH servers",
-  "keywords": ["dsh", "federation", "plugin", "agent", "iroh", "cross-host"],
+  "keywords": [
+    "dsh",
+    "federation",
+    "plugin",
+    "agent",
+    "iroh",
+    "cross-host"
+  ],
   "homepage": "https://gitee.com/westanke/dsh-federation#readme",
   "repository": {
     "type": "git",
@@ -40,7 +47,9 @@
     "test": "for t in test/*.mjs; do node \"$t\" || exit 1; done"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.0.2 (2026-12-20)
+
+Patch release: 面板设置 tab（自动获取式配置）、12 处代码审查修复、文档结构整理（README 精简 + 机器向文档移 docs/ + 调研报告入仓库子目录）。
 
 - 修复 issue IL4GDC：联邦胶囊面板新增「设置」tab，只暴露必须手填的字段（peerId / 端口 / 绑定地址 / 传输模式 / 白名单 / 共享密钥 / 会合方式）；`hostId` / `gitToken` / `irohBinary` / `irohTicket` / 默认模型以只读方式展示来源，不进表单。密钥用密码框、只回「是否已设置」不回明文；保存经 `configEditor` 写回 profile patch 并触发重载。
 - Host 新增 `GET /federation/config` 与 `POST /federation/config/save`（白名单字段校验 + 密钥不回显 + 无 editor 明确拒绝）。新增 `test/config-settings.mjs` 回归；全量 16 套 e2e 全绿。
