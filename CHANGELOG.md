@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.8 (2026-12-21)
+
+Patch release：iroh + 会合发现自动走 mesh 全互联，每台主机同时 serve + 拨号其他所有节点，任意两节点两两双向互连。
+
 - iroh 模式改为全互联：配了会合发现（git 令牌或 http 三项）时，iroh 自动走 mesh —— 每台主机同时 serve + 拨号其他所有节点，任意两节点两两双向互连（A↔B / A↔C / B↔C），不再需要区分 serve/dial 或手填 ticket；静态 ticket 无会合发现时保留原单连语义。新增 `test/iroh-fullmesh.mjs`，真实三节点 mesh 两两派活回归通过。
 
 ## 0.0.7 (2026-12-20)
