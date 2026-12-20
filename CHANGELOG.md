@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.0.4 (2026-12-20)
 
-Patch release（待发布）：设置面板简化、恢复状态胶囊、`engines.dsh` 兼容 0.3.0 全系列。
+Patch release：设置面板简化、恢复状态胶囊、`engines.dsh` 兼容 0.3.0 全系列。
 
 - 修复 issue IL4H07：去掉手填「Git 所有者」字段，owner 由 `GitRendezvousClient` 从令牌调平台 `/user` 端点反查（param 平台 query、header 平台 Bearer）；失败只记状态、不回显令牌。Git 仓库名固定 `federation-RENDEZVOUS`，面板只读展示、不可修改。各可设置项增加用途说明小字与默认值 placeholder（中英双语）。
 - 恢复状态胶囊：在 root scope 的 `shell.overlay` 注册一个只显示状态点 + 节点数的胶囊（任何会话都不丢 entry），保留 `plugins.tab` 完整面板作为入口；会话级 `conversation.composer.dock` 不再使用。
