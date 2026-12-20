@@ -1,0 +1,154 @@
+# dsh-federation 技术参考
+
+面向开发者与自动化工具的完整技术细节。人看的快速上手见根目录 [README.md](../README.md)。本协议与实现细节见 [DETAIL.zh.md](DETAIL.zh.md)。
+
+## 配置字段
+
+在 DSH 的 `cordis.patch.yml` 里 override `federation-panel` 的 `config`。改完都会让插件重载（daemon 用新配置重建，无需重启内核）。
+
+```yaml
+- id: federation-panel
+  config:
+    peerId: peer-a          # 本机唯一身份
+    name: DSH-A
+    listenPort: 43010       # 本机 TCP 监听
+    listenHost: '127.0.0.1' # 绑定地址；0.0.0.0 跨网段
+    allowedPeers: [peer-b]  # 允许的对端白名单（空 = 拒绝所有）
+    dialHost: ''            # 主动拨号目标（一端配即可）
+    dialPort: 0
+    transportMode: direct   # direct | iroh | mesh
+    authToken: ''           # direct 非回环监听 / iroh 必填
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: low
+    cwd: ''
+    timeoutMs: 90000
+    invokeStoreDir: ''      # 派活历史：填目录=JSONL 落盘；留空=仅内存
+    invokeMaxLines: 1000
+    auditLogDir: ''         # 安全审计：填目录=落盘；留空=禁用
+    queueOffline: false     # true=目标离线时入队，上线自动 flush
+    peerCapabilities: {}    # 例：{ peer-b: [agent, echo], peer-c: [] }
+    fileTransferDir: 'federation-files'  # 接收目录；空字符串=禁用（不用 /tmp）
+    fileTransferMaxBytes: 8388608        # 单文件上限 8MB
+    fileTransferChunkBytes: 24576        # 分片 24KB（base64 后 32KB，单帧 < 64KB）
+```
+
+`peerId` + `listenPort` 都填了才启用，否则面板显示「未启用」。两端各配不同 peerId/listenPort，`allowedPeers` 互列，一端填 `dialHost/dialPort` 主动拨号。鉴权统一用 `authToken`：`direct` 监听非回环时必填，`iroh` 必填。
+
+面板「设置」tab 只暴露必须手填项（peerId / 端口 / 绑定地址 / 传输模式 / 白名单 / 共享密钥 / 会合方式）；`hostId`、`gitToken`、`irohBinary`、`irohTicket`、默认模型自动获取或经会合发现，只读展示来源不进表单；密钥用密码框、只回「是否已设置」不回明文，留空维持原值。保存经 `configEditor` 写回 profile patch 并触发重载。
+
+## REST 端点
+
+所有接口同源，路径前缀 `/federation/`。
+
+### 派活与配置
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/federation/invoke` | 普通派活，一次性返回完整结果 |
+| POST | `/federation/invoke/stream` | SSE 流式派活：依次推 `start`（带 callId）→ `chunk`* → `done` |
+| POST | `/federation/invoke/cancel` | `{callId}` 取消在途派活，本地立即兑现 `cancelled` 并通知对端中止 |
+| POST | `/federation/invoke/batch` | `{targets:[…], capability, params}` 多节点并发派活，各自独立结算 |
+| GET | `/federation/invoke/history?limit=&direction=&target=&status=` | 历史记录（最新在前）+ 统计；`invokeStoreDir` 留空时仅内存 |
+| GET | `/federation/health` | 传输/peer/会合/任务/房间状态 + 运行时长 + 历史统计 |
+| GET | `/federation/config` | 设置面板读：可编辑字段当前值 + 密钥是否已设置（不回明文）+ 自动获取项来源 |
+| POST | `/federation/config/save` | 设置面板写：白名单字段校验后经 configEditor 写回 patch；未知字段/非法值拒绝，无编辑器时明确拒绝 |
+
+### 健壮性
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/federation/audit?limit=&event=&peer=` | 安全审计事件（最新在前）+ 按事件统计 |
+| GET | `/federation/diagnostics` | 配置逐项体检，每项 `ok/warn/error` + 修复建议，返回 `healthy/errors/warnings` |
+
+### 模型与文件
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/federation/model` | 查看当前默认模型 |
+| POST | `/federation/model` | `{provider?, model?, reasoningEffort?}` 调整默认，无需重载插件 |
+| POST | `/federation/file/send` | `{target, path}` 读本机文件发送（大文件走这条）；或 `{target, name, content}` 传 base64 小内容（请求体上限 64KB） |
+| GET | `/federation/file/list` | 收到的文件列表（名字/大小/sha256/来源/时间），来源元数据写 `manifest.json`，重启可读 |
+| GET | `/federation/file/download?name=` | 下载收到的文件（二进制） |
+| POST | `/federation/file/cancel` | `{transferId}` 取消在途传输 |
+| POST | `/federation/file/remove` | `{name}` 删除收到的文件及其 manifest 记录 |
+
+### 房间
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/federation/room/send` | `{roomId, text, target?}` 广播或单发 |
+| GET | `/federation/room/messages?replay=` | 房间消息（环形缓冲 200 条；`replay=1` 回放落盘） |
+| GET | `/federation/room/rooms` | 列出所有房间 |
+
+## 语义与规则
+
+- **取消**：发起方本地 pending 立即 resolve 成 `{ok:false, code:'cancelled'}`，同时发 `invoke-cancel` 帧；对端 daemon 用 `AbortController` 中止执行器，取消后不再回传 chunk。重复取消返回 404。
+- **流式**：`start` 事件给出真实 `callId`，`chunk` 是 `text`，`done` 带 `{ok, code?, text, callId}`；取消时 `done.code='cancelled'`。
+- **历史**：出站与入站都记（`callId/direction/target/capability/startedAt/endedAt/durationMs/status/code/prompt/text`），prompt 截 500 字、text 截 2000 字。
+- **安全审计**：`auditLogDir` 填目录即 JSONL 落盘，记录 `hello-bad-token`、`hello-unlisted`、`frame-invalid`、`cipher-reject`、`invoke-denied-peer`、`invoke-denied-capability`、`invoke-cancelled`、`invoke-timeout`。只记事件与事实，不记令牌/密钥/prompt 全文。
+- **能力级 ACL**：`peerCapabilities` 按 peerId 限制可派能力。未列出的 peer 不限制（向后兼容），显式空数组拒绝全部；出站与入站双向执法。
+- **离线队列**：`queueOffline: true` 时目标离线派活入队并保持 promise 挂起；对端上线发 hello 时自动 flush，超时收敛成 `{ok:false, code:'timeout', queued:true}`。
+- **会话上下文**：`params.sessionId` 复用 agent session（安全字符集 `[A-Za-z0-9_-]{1,128}`，非法值退化为新 UUID）；`params.context` 显式历史消息（string 或 `{role,text|content}`，最多 20 条 / 单条 2000 字 / 总量 16000 字）；`params.model/provider/reasoningEffort` 单次覆盖。派活结果回带 `sessionId/model/provider/reasoningEffort/contextChars/resumed`。
+- **文件传输安全**：复用联邦 `file-*` 帧，name/size/sha256/分片数 offer → 24KB 原始分片（base64 32KB，单帧 < 64KB）→ 接收端校验 sha256 后落盘。文件名拒绝任何路径分隔符与 `..`（中文名允许），单文件上限 8MB，接收端只认 offer 绑定的来源 peer，manifest 有界 200 条；失败只回固定码（`invalid-params` / `payload-too-large` / `checksum-mismatch` / `timeout` / `cancelled` / `runtime-error`），不回显宿主路径。
+- **CLI**：`node cli.mjs [--base http://HOST:PORT] <command>`，支持 `status/peers/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket`。`--base` 默认读 `DSH_BASE`，再退回 `http://127.0.0.1:3090`。
+
+## 跨网段（iroh / 会合 / Git）
+
+iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层。
+
+- **二进制**：设 `irohBinary` 或环境变量 `IROH_SERVE_BIN` 指向 `iroh-serve`。预编译 linux-amd64 在 `artifacts/iroh-serve/`，要求 GLIBC ≥ 2.29。
+- **serve 端**：`transportMode: iroh`、`irohRole: serve`、`peerId`、`listenPort`、`allowedPeers`、`authToken`。启动后从 `GET /federation/iroh-ticket` 取 ticket，或看日志 `ticket ready`。
+- **dial 端**：`transportMode: iroh`、`irohRole: dial`、`irohTicket` 填上面 ticket、`allowedPeers`/`authToken` 一致、`irohLocalPort` 可留 0。
+- **relay**：`irohRelayMode: ap` 走 n0 亚太公共 relay（ticket 生成约 10s）；`custom` + `irohRelayUrl` 自建；留空用二进制默认。
+
+两台 NAT 后主机互相知道分两层：**主机身份**由 hello 握手互报 `peerId/name/capabilities`，不依赖 IP；**ticket** 由 serve 端产生，经双方可达的会合机转交——会合机跑 `node host/rendezvous-server.js --port 44000 --networks '{"team-a":"同一个密钥"}'`，两端配相同的 `rendezvousUrl/rendezvousNetwork/rendezvousToken`，serve 端自动 announce、dial 端自动长轮询发现。`network` 是房间码、`token` 是密钥，二者一致才能看到彼此 ticket；生产环境给会合服务套 HTTPS 反代。
+
+私有 Git 仓库当会合点（无需常驻服务）：设 `rendezvousBackend: git`、`gitPlatform`（gitee 默认 / atomgit / github）、`gitOwner`、`gitRepo`（默认 `federation-RENDEZVOUS`）。私仓不存在时自动创建。每台主机在 `tickets/<hostId>.json` 固定命名写自己的 ticket，`hostId` 留空时按硬件派生（`/etc/machine-id` → DMI UUID → MAC+hostname，SHA-256 前 12 位）。限流：dial 每 30s±20% 抖动、serve 心跳 120s（TTL 300s）、失败退避 30→60→120→300s、读 `X-RateLimit-Remaining` 与 `Retry-After`；两主机约 135 次/小时。
+
+## 可靠性 / mesh / 加密
+
+- **invoke 超时**：`config.timeoutMs`（默认 90000）同时驱动执行器与 daemon pending。
+- **入站去重有界**：`seenInbound` 带 TTL 与上限（`seenInboundMax` 默认 4096）。
+- **peer 心跳**：每 `heartbeatMs`（默认 30s）广播 hello，`peers()` 过滤 `peerTtlMs`（默认 90s）未刷新的节点。
+- **mesh**：`transportMode: mesh` 每个节点起 serve 并从会合服务发现其他节点动态建 dial，`meshPollMs` 控制发现间隔，适合 3+ 节点。
+- **自动接管**：dial 端心跳探测目标掉线，经会合重新发现 ticket 重建隧道（serve 重启换 ticket 也能恢复）；`autoReconnect/peerDownMs/reconnectBackoffMs` 可调。
+- **房间持久化**：`roomStoreDir` 填目录即 JSONL 落盘，`roomMaxLines` 上限。
+- **端到端加密**：direct 模式两端填相同 `sharedSecret` 即启用 AES-256-GCM（`FED1.` 线格式，兼容明文）；iroh 隧道自带加密无需此项。
+
+## 架构
+
+早期联邦能力做在 `dsh-remote-bridge` 里（挂在 `/ws/mobile` 帧族）。本插件把它完整收拢为独立项目，`inject: ['webServer', 'agentLoop']` 是仅有的宿主依赖（都是 DSH 内核服务，不是桥）。
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 装配 | `index.js` | apply：起 daemon/transport/executor，注册 REST，`ctx.effect` 清理 |
+| 执行器 | `host/executor.js` | 用 `ctx.agentLoop` 真跑 agent，不依赖任何桥设施 |
+| daemon | `host/daemon.js` | 状态机：hello/peers/invoke/room，入站去重 + 固定码 |
+| 传输 | `host/local-transport.js` / `host/transport.js` | 真 TCP + NDJSON 编解码 |
+| iroh 隧道 | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve 子进程 + ticket 配对 + 本地转发 |
+| 会合服务 | `host/rendezvous-server.js` / `host/rendezvous-client.js` | 第三方登记/查询，NAT 后自动交换 ticket |
+| Git 会合 | `host/git-rendezvous.js` / `host/host-id.js` | 三平台私有仓库交换 + 硬件 ID 命名 + 自动建私仓 + 限流退避 |
+| 派活历史 | `host/invoke-store.js` | JSONL 落盘/过滤/统计，出站与入站双向记录 |
+| 安全审计 | `host/audit-log.js` | 拒绝/畸形帧/取消/超时事件落盘，不记凭据 |
+| 文件传输 | `host/file-transfer.js` | file-* 帧分片/base64/sha256 校验/安全落盘/manifest |
+| 面板 | `client.js` | React 胶囊 + popover，同源 fetch |
+| 命令行 | `cli.mjs` | status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket |
+
+## 验证状态（2026-12-20）
+
+- **插件加载**：两个隔离实例（各自 DSH_HOME）加载成功，日志出现 `listening 127.0.0.1:43010/43011`、hello 双向握手、`bound socket to peer`、`daemon ready`；REST 路由注册无报错。
+- **进程内 e2e**（`test/e2e.mjs`）：两 daemon + 真 TCP + stub agentLoop，`A 派活 → B agent 执行 → 文本回流` PASS。
+- **真实 agent**：早期隔离实例用 `deepseek-official/deepseek-flash` 实测派活返回真实文本（`FED-AGENT-OK`）；迁移后以 stub 验证接线。
+- **静态**：全部 JS `node --check` 通过；package.json 解析通过、`files` 与磁盘一致、无运行时 bridge 依赖。
+- **能力增强**（`test/enhancements.mjs`）：取消 / SSE 流式 / 历史 / 批量 / 健康全部通过。
+- **健壮性**（`test/hardening.mjs`）：审计 / ACL / 离线队列 / 诊断 / CLI 全部通过。
+- **上下文与模型**（`test/context.mjs`）：会话续接 / 历史注入 / 运行时改默认 / 单次覆盖 / 诊断显示全部通过。
+- **文件传输**（`test/file-transfer.mjs`）：分片 / 校验 / 落盘 / REST 读写删 / 取消 / ACL 全部通过。
+- **设置面板**（`test/config-settings.mjs`）：配置端点白名单 / 非法值拒绝 / 密钥不回明文 / 自动来源只读展示 / configEditor 持久化 / client 只暴露必要字段全部通过。
+- **全量**：16 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / package-consistency / reconnect / reliability / rendezvous / room-store）。
+- **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
+
+## 历史
+
+最初版本是纯空壳（`apply()` 空），面板恒显示「运行时未接入」，用于走通「写插件→安装→渲染」链路。外观语言沿用至今：状态点照抄官方 `StateDot`（`data-state` + `currentColor` 6px 核心、`inset:20%`），胶囊尺寸对齐 `ConnectionIndicator`（28px/12px/500/18px/160ms），颜色只用 `--dsw-alias-*` 白名单 token。

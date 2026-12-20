@@ -2,7 +2,8 @@
 
 > 本文件是每次会话**必然读到**的约定。规矩写在这里，不靠记忆、不靠口头。
 > 与姊妹仓库 `dsh-remote-bridge` / `dsh-Chat` 同源同制度，但按本项目（DSH 服务端插件 / 纯 JS / 自包含）裁剪。
-> **体积纪律**：只写命令、契约、触发词与一两行铁律；「说不清、要摆证据」的内容进 `docs/DETAIL.md` 与 `docs/DETAIL.zh.md`，这里只留指针。
+> **体积纪律**：只写命令、契约、触发词与一两行铁律；「说不清、要摆证据」的内容进 `docs/`，这里只留指针。
+> **README 只写给人看的快速上手，篇幅要短**；配置字段全表、REST 端点、架构、验证状态、跨网段细节等机器向内容放 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`（改能力同步这两份 + `docs/DETAIL*.md`，别堆回 README）。
 
 ---
 
@@ -10,7 +11,7 @@
 
 | 我想… | 先读 |
 |---|---|
-| 知道现在到哪了 | `README.md` §验证状态 |
+| 知道现在到哪了 | `docs/TECHNICAL.md` §验证状态 |
 | 知道某文件/目录干什么 | §3 分层与边界 |
 | 加新能力 / 改协议面 | **先读 §1.1**：新能力优先走帧，REST 管理面只减不增 |
 | 改 wire 帧 | 先改 `docs/DETAIL.md` + `docs/DETAIL.zh.md` + 对应测试，再改实现 |
@@ -19,7 +20,7 @@
 | 某功能「一直不工作」 | 先跑 `node test/<name>.mjs`，再看 §6 |
 
 > **文档目录是开发事实来源**。聊天记录可以帮助讨论，但不得替代这里的状态与契约。
-> 调查报告一律写到工作区根 `调查报告-<主题>-<YYYYMMDD>.md`，不散落到仓库里。
+> 调查报告一律写到**仓库内** `调查报告/` 子目录（文件名 `调查报告-<主题>-<YYYYMMDD>.md`），该目录已在 `.gitignore` 忽略、不入库；不散落到工作区根或其它地方。
 
 ---
 
@@ -80,13 +81,15 @@ host/
   ...                    ← 其它适配层（iroh / mesh / git ticket / rendezvous）
 locale/*.json            ← 国际化文案
 docs/DETAIL.md / .zh.md  ← 协议与实现细节（改 wire 必须同步）
+docs/TECHNICAL.md / .en.md ← 机器向技术参考：配置字段/REST 全表/架构/验证状态/跨网段
+调查报告/               ← 调研报告（gitignore，不入库）
 test/*.mjs               ← e2e（13 套）
 ```
 
 **铁律**：
 - `host/daemon.js` 是路由层不是业务层；字节细节放 `host/file-transfer.js` 这类专门模块，别往 daemon 里堆。
 - 改 wire schema 必须同步 `docs/DETAIL.md` + `docs/DETAIL.zh.md` + 对应测试 + `host/transport.js` typedef，四处一起。
-- 新增 `host/*.js` 或 `test/*.mjs` 必须同步 `README.md` 的文件清单与验证状态。
+- 新增 `host/*.js` 或 `test/*.mjs` 必须同步 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md` 的架构表与验证状态；README 保持精简，只链接过去。
 
 ---
 
@@ -130,7 +133,7 @@ test/*.mjs               ← e2e（13 套）
 - `sessionId 安全字符集` — `[A-Za-z0-9_-]{1,128}`，非法值退化为新 UUID。
 - `失败不回显路径` — 内核错误文本可能含宿主绝对路径，一律收敛成固定码。
 - `默认模型优先级` — 单次 params > 运行时 `/federation/model` > config > 宿主默认。
-- `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`。
+- `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`；机器向内容写进 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`，别堆回 README（README 只留快速上手）。
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 

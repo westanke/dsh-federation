@@ -4,7 +4,7 @@
 
 未配置联邦 daemon 时（缺少 peerId/listenPort），胶囊显示「未启用」，不展示任何虚构节点。
 
-配置方法见仓库 README 的「配置」一节：两端各设 peerId/listenPort，allowedPeers 互列，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。关闭插件后胶囊消失，输入框其余部分不受影响。
+配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设 peerId/listenPort，allowedPeers 互列，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。关闭插件后胶囊消失，输入框其余部分不受影响。
 
 选择 `transportMode: iroh` 时，serve 端在 `/federation/iroh-ticket` 发布 ticket，dial 端填入该 ticket 即通过 iroh 隧道互联；面板状态点同样反映 peer 在线情况，链路类型可在面板读取。
 

@@ -4,4 +4,4 @@
 
 未配置联邦 daemon 时（缺 peerId/listenPort），胶囊显示「未启用」，不展示任何虚构节点。
 
-配置方法见仓库 README 的「配置」一节：两端各设 peerId/listenPort，allowedPeers 互列，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。
+Configuration is in the [technical reference](TECHNICAL.en.md) under "Configuration": each side sets peerId/listenPort, lists the other in allowedPeers, one side sets dialHost/dialPort, and specifies the local provider/model for remote tasks.

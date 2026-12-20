@@ -1,0 +1,154 @@
+# dsh-federation Technical Reference
+
+Complete technical detail for developers and tooling. For the human-facing quick start see the root [README_EN.md](../README_EN.md). Protocol/implementation detail is in [DETAIL.md](DETAIL.md).
+
+## Configuration
+
+Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change reloads the plugin (daemon rebuilds with the new config, no kernel restart).
+
+```yaml
+- id: federation-panel
+  config:
+    peerId: peer-a          # unique local identity
+    name: DSH-A
+    listenPort: 43010       # local TCP listen port
+    listenHost: '127.0.0.1' # bind address; 0.0.0.0 for cross-subnet
+    allowedPeers: [peer-b]  # remote whitelist (empty = reject all)
+    dialHost: ''            # active dial target (one side is enough)
+    dialPort: 0
+    transportMode: direct   # direct | iroh | mesh
+    authToken: ''           # required for direct on non-loopback / iroh
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: low
+    cwd: ''
+    timeoutMs: 90000
+    invokeStoreDir: ''      # dispatch history: directory = JSONL on disk; empty = memory only
+    invokeMaxLines: 1000
+    auditLogDir: ''         # audit: directory = persisted; empty = disabled
+    queueOffline: false     # true = queue when target offline, flush on reconnect
+    peerCapabilities: {}    # e.g. { peer-b: [agent, echo], peer-c: [] }
+    fileTransferDir: 'federation-files'  # receive directory; empty = disabled (never /tmp)
+    fileTransferMaxBytes: 8388608        # 8MB per file
+    fileTransferChunkBytes: 24576        # 24KB per chunk (32KB base64, under the 64KB frame cap)
+```
+
+Enabled only when both `peerId` and `listenPort` are set; otherwise the panel shows "not enabled". Give each side a different `peerId`/`listenPort`, list each other in `allowedPeers`, and set `dialHost/dialPort` on one side. Auth is via `authToken`: required for `direct` on non-loopback listens and for `iroh`.
+
+The panel "Settings" tab lists only hand-filled fields (peer ID / port / bind host / transport mode / whitelist / shared secret / rendezvous mode). Auto-derivable items — `hostId`, `gitToken`, `irohBinary`, `irohTicket`, default model — are read-only with their source, not in the form; secret inputs are password fields that only report "set or not" (no plaintext); empty means keep the current value. Saving writes back to the profile patch via `configEditor` and triggers a reload.
+
+## REST endpoints
+
+All endpoints are same-origin under `/federation/`.
+
+### Dispatch and config
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/federation/invoke` | plain dispatch, one-shot full result |
+| POST | `/federation/invoke/stream` | SSE: `start` (with callId) → `chunk`* → `done` |
+| POST | `/federation/invoke/cancel` | `{callId}` cancels an in-flight dispatch; local resolves `cancelled` immediately and tells the peer to abort |
+| POST | `/federation/invoke/batch` | `{targets:[…], capability, params}` concurrent dispatch, independently settled |
+| GET | `/federation/invoke/history?limit=&direction=&target=&status=` | history (newest first) + stats; memory-only when `invokeStoreDir` is empty |
+| GET | `/federation/health` | transport/peer/rendezvous/task/room status + uptime + history stats |
+| GET | `/federation/config` | settings-panel read: editable fields + whether secrets are set (no plaintext) + auto-derived item sources |
+| POST | `/federation/config/save` | settings-panel write: whitelist validation then configEditor write-back; unknown fields/invalid values rejected, no editor → explicit refusal |
+
+### Hardening
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/federation/audit?limit=&event=&peer=` | security audit events (newest first) + per-event stats |
+| GET | `/federation/diagnostics` | config checkup, each item `ok/warn/error` + fix hint, returns `healthy/errors/warnings` |
+
+### Model and files
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/federation/model` | show current default model |
+| POST | `/federation/model` | `{provider?, model?, reasoningEffort?}` change default without reloading the plugin |
+| POST | `/federation/file/send` | `{target, path}` read a local file (large files use this); or `{target, name, content}` small base64 content (64KB request cap) |
+| GET | `/federation/file/list` | received files (name/size/sha256/source/time); source metadata in `manifest.json`, readable after restart |
+| GET | `/federation/file/download?name=` | download a received file (binary) |
+| POST | `/federation/file/cancel` | `{transferId}` cancel an in-flight transfer |
+| POST | `/federation/file/remove` | `{name}` delete a received file and its manifest entry |
+
+### Room
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/federation/room/send` | `{roomId, text, target?}` broadcast or send to one peer |
+| GET | `/federation/room/messages?replay=` | room messages (ring buffer of 200; `replay=1` replays persisted) |
+| GET | `/federation/room/rooms` | list all rooms |
+
+## Semantics and rules
+
+- **Cancel**: the initiator's pending resolves immediately to `{ok:false, code:'cancelled'}` and sends an `invoke-cancel` frame; the remote daemon aborts the executor with `AbortController`; no chunks after cancellation. A repeated cancel returns 404.
+- **Stream**: `start` carries the real `callId`, each `chunk` is `text`, `done` carries `{ok, code?, text, callId}`; on cancel `done.code='cancelled'`.
+- **History**: both outbound and inbound are recorded (`callId/direction/target/capability/startedAt/endedAt/durationMs/status/code/prompt/text`), prompt truncated to 500 chars and text to 2000.
+- **Audit**: `auditLogDir` enables JSONL persistence of `hello-bad-token`, `hello-unlisted`, `frame-invalid`, `cipher-reject`, `invoke-denied-peer`, `invoke-denied-capability`, `invoke-cancelled`, `invoke-timeout`. Events and facts only — no tokens/secrets/full prompts.
+- **Capability ACL**: `peerCapabilities` restricts capabilities per peerId. Unlisted peers are unrestricted (backward compatible); an explicit empty array denies all; enforced both outbound and inbound.
+- **Offline queue**: with `queueOffline: true`, dispatch to an offline peer is queued with the promise pending; on the peer's next `hello` the queue flushes; on timeout it settles as `{ok:false, code:'timeout', queued:true}`.
+- **Session context**: `params.sessionId` reuses an agent session (safe charset `[A-Za-z0-9_-]{1,128}`, invalid values fall back to a fresh UUID); `params.context` explicit history (`string` or `{role,text|content}`, last 20 / 2000 chars each / 16000 total); `params.model/provider/reasoningEffort` one-shot override. Results carry `sessionId/model/provider/reasoningEffort/contextChars/resumed`.
+- **File transfer security**: reuses `file-*` frames — name/size/sha256/chunk-count offer → 24KB raw chunks (32KB base64, under 64KB/frame) → receiver verifies SHA-256 and commits. Filenames reject any path separator and `..` (Chinese names allowed), 8MB cap, receiver accepts only the peer bound to the offer, manifest capped at 200; failures return fixed codes (`invalid-params` / `payload-too-large` / `checksum-mismatch` / `timeout` / `cancelled` / `runtime-error`) and never echo host paths.
+- **CLI**: `node cli.mjs [--base http://HOST:PORT] <command>` — `status/peers/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket`. `--base` defaults to `DSH_BASE`, then `http://127.0.0.1:3090`.
+
+## Cross-subnet (iroh / rendezvous / Git)
+
+iroh-serve is a pure TCP tunnel — it only moves bytes and never touches federation NDJSON; only the transport layer swaps.
+
+- **Binary**: set `irohBinary` or env `IROH_SERVE_BIN` to `iroh-serve`. The prebuilt linux-amd64 under `artifacts/iroh-serve/` needs GLIBC ≥ 2.29.
+- **serve side**: `transportMode: iroh`, `irohRole: serve`, `peerId`, `listenPort`, `allowedPeers`, `authToken`. Get `ticket` from `GET /federation/iroh-ticket` or the `ticket ready` log line.
+- **dial side**: `transportMode: iroh`, `irohRole: dial`, `irohTicket` = that ticket, same `allowedPeers`/`authToken`; `irohLocalPort` may stay 0.
+- **relay**: `irohRelayMode: ap` for the n0 Asia-Pacific public relay (ticket generation ≈10s); `custom` + `irohRelayUrl` for self-hosted; leave empty for the binary default.
+
+Two NAT-ed hosts find each other in two layers: **host identity** via the `hello` handshake reporting `peerId/name/capabilities`, no IP dependency; **ticket** produced by the serve side and relayed through a rendezvous host reachable by both — run `node host/rendezvous-server.js --port 44000 --networks '{"team-a":"shared-secret"}'`, both sides set the same `rendezvousUrl/rendezvousNetwork/rendezvousToken`, serve auto-announces and dial auto-discovers via long-poll. `network` is the room code and `token` is the secret; both must match. Put an HTTPS reverse proxy in front of the rendezvous service in production.
+
+Private Git repo as rendezvous: set `rendezvousBackend: git`, `gitPlatform` (gitee default / atomgit / github), `gitOwner`, `gitRepo` (default `federation-RENDEZVOUS`). The private repo is created automatically if missing. Each host writes its ticket to `tickets/<hostId>.json`; `hostId` empty is derived from hardware (`/etc/machine-id` → DMI UUID → MAC+hostname, first 12 SHA-256 hex chars). Rate limiting: dial every 30s ±20% jitter, serve heartbeat 120s (TTL 300s), exponential backoff 30→60→120→300s, honors `X-RateLimit-Remaining` and `Retry-After`; ~135 requests/hour for two hosts.
+
+## Reliability / mesh / encryption
+
+- **invoke timeout**: `config.timeoutMs` (default 90000) drives both the executor and the daemon pending entry.
+- **bounded inbound dedup**: `seenInbound` is a TTL+capped Map (`seenInboundMax` default 4096).
+- **peer heartbeat**: daemon broadcasts `hello` every `heartbeatMs` (default 30s); `peers()` filters nodes unseen for `peerTtlMs` (default 90s).
+- **mesh**: `transportMode: mesh` — every node runs serve and discovers/dials others via rendezvous; `meshPollMs` controls discovery; for 3+ nodes.
+- **auto-takeover**: the dial side detects target loss via heartbeat, rediscovers a new ticket via rendezvous and rebuilds the tunnel; `autoReconnect/peerDownMs/reconnectBackoffMs` tunable.
+- **room persistence**: `roomStoreDir` enables JSONL persistence, `roomMaxLines` cap.
+- **end-to-end encryption**: set the same `sharedSecret` on both direct-mode peers for AES-256-GCM (`FED1.` wire format, compatible with plaintext); iroh encrypts natively.
+
+## Architecture
+
+Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame family). This plugin pulls it into a standalone project; `inject: ['webServer', 'agentLoop']` is the only host dependency (both DSH kernel services, not the bridge).
+
+| Layer | File | Responsibility |
+|---|---|---|
+| assembly | `index.js` | apply: start daemon/transport/executor, register REST, clean up via `ctx.effect` |
+| executor | `host/executor.js` | run real agents via `ctx.agentLoop`, no bridge facilities |
+| daemon | `host/daemon.js` | state machine: hello/peers/invoke/room, bounded inbound dedup + fixed codes |
+| transport | `host/local-transport.js` / `host/transport.js` | real TCP + NDJSON codec |
+| iroh tunnel | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve subprocess + ticket pairing + local forwarding |
+| rendezvous | `host/rendezvous-server.js` / `host/rendezvous-client.js` | third-party register/query, ticket exchange behind NAT |
+| Git rendezvous | `host/git-rendezvous.js` / `host/host-id.js` | three-platform private repo exchange + hardware ID + auto-create + backoff |
+| history | `host/invoke-store.js` | JSONL persistence/filter/stats, both directions |
+| audit | `host/audit-log.js` | reject/malformed/cancel/timeout events persisted, no credentials |
+| file transfer | `host/file-transfer.js` | file-* frames chunk/base64/SHA-256/safe commit/manifest |
+| panel | `client.js` | React capsule + popover, same-origin fetch |
+| CLI | `cli.mjs` | status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket |
+
+## Verification status (2026-12-20)
+
+- **Plugin load**: two isolated instances (each with its own DSH_HOME) loaded successfully — logs show `listening 127.0.0.1:43010/43011`, bidirectional hello, `bound socket to peer`, `daemon ready`; REST routes registered with no errors.
+- **In-process e2e** (`test/e2e.mjs`): two daemons + real TCP + stub agentLoop, `A dispatches → B executes → text returns` PASS.
+- **Real agent**: earlier isolated-instance test with `deepseek-official/deepseek-flash` returned real text (`FED-AGENT-OK`); stub-verified wiring after migration.
+- **Static**: all JS passes `node --check`; package.json parses, `files` matches disk, no runtime bridge dependency.
+- **Enhancements** (`test/enhancements.mjs`): cancel / SSE / history / batch / health all pass.
+- **Hardening** (`test/hardening.mjs`): audit / ACL / offline queue / diagnostics / CLI all pass.
+- **Context & model** (`test/context.mjs`): session resume / history injection / runtime default change / one-shot override / diagnostics all pass.
+- **File transfer** (`test/file-transfer.mjs`): chunking / checksum / commit / REST CRUD / cancel / ACL all pass.
+- **Panel settings** (`test/config-settings.mjs`): config endpoint whitelist / invalid-value rejection / secrets not echoed / auto-source read-only display / configEditor persistence / client exposes only required fields — all pass.
+- **Full suite**: 16 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, package-consistency, reconnect, reliability, rendezvous, room-store).
+- **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
+
+## History
+
+The first version was an empty shell (`apply()` no-op), panel permanently showing "runtime not wired", used to prove the "write plugin → install → render" chain. Its visual language survives: status dot copied from the official `StateDot` (`data-state` + `currentColor` 6px core, `inset:20%`), capsule metrics aligned with `ConnectionIndicator` (28px/12px/500/18px/160ms), colors restricted to the `--dsw-alias-*` whitelist tokens.
