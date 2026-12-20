@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 修复联邦面板所有按钮（派活/发送/取消/发送文件/保存）在浅色主题下不可见：`.dsh-fed-btn` 用了 DSH 主题里不存在的 `--dsw-alias-accent-primary`（透明底，无 fallback）+ `--dsw-alias-on-accent-primary`（白字），白字透明底导致隐形。改用 DSH 官方按钮配对 `button-primary-fill` + `label-primary-foreground`（均带 fallback），并把不存在的 `--dsw-alias-bg-layer-0` / `--dsw-alias-accent-primary` 全部替换为存在变量。`test/bugfix-regressions.mjs` 加主题变量白名单断言，全量 18 套 e2e 全绿。
+
 ## 0.0.5 (2026-12-20)
 
 Patch release：设置面板加回 Git 令牌手填框、保存按钮移到顶部。
