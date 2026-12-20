@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 状态胶囊改为两处显示且输入框内更精简：输入框工具行 `conversation.input.left`（模型选择器之前）放精简版（状态点 + 纯节点数）；输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」）。两处共用同一份 `/federation/peers` 数据（5s 刷新）；完整面板入口仍在 root scope 的 `plugins.tab`，不受影响。回归 `test/entry-slot.mjs` 覆盖三槽位注入与呈现区分。
+
 ## 0.0.8 (2026-12-21)
 
 Patch release：iroh + 会合发现自动走 mesh 全互联，每台主机同时 serve + 拨号其他所有节点，任意两节点两两双向互连。

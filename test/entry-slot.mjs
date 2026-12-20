@@ -1,8 +1,10 @@
 /**
  * 联邦入口槽位回归（issue IL4GSG → IL4H07）：
- *   入口必须是 root scope 的插件页 tab（plugins.tab），状态胶囊走 root scope 的 shell.overlay。
+ *   入口必须是 root scope 的插件页 tab（plugins.tab），状态胶囊走输入框工具行左侧的
+ *   conversation.input.left（模型选择器 conversation.input.model 之前，极简单字符）。
  *   会话级 conversation.composer.dock 在新会话声明重建时会丢弃 entry，导致「新开会话没有联邦入口」，
- *   所以两个入口都不用会话级槽位；plugins.tab 与 shell.overlay 都是 root scope，不受会话切换影响。
+ *   所以完整面板入口用 root scope 的 plugins.tab；状态胶囊是纯展示（非入口），放会话级 input.left，
+ *   新会话重建最多丢数字、不影响派活面板。
  *
  * 这里真正加载 client.js 的 ModuleLoader 模块定义，调用 factory + apply，
  * 断言注入目标、注册元数据与 label thunk，而不是只做字符串匹配。
@@ -15,14 +17,18 @@ import { dirname, join } from 'node:path'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const clientText = readFileSync(join(root, 'client.js'), 'utf8')
 
-// 1. 静态契约：旧的会话级胶囊外壳 / popover / 开关已移除，且不再注入会话级 dock。
+// 1. 静态契约：旧的胶囊外壳 / popover / 开关已移除。
 assert.ok(!clientText.includes('dsh-fed-card'), '不应残留旧胶囊外壳 dsh-fed-card')
 assert.ok(!clientText.includes('dsh-fed-pop'), '不应残留 popover dsh-fed-pop')
-assert.ok(!clientText.includes("inject('conversation.composer.dock'"), '不应注入会话级 composer.dock')
 assert.ok(!clientText.includes('setOpen'), '不应残留 popover 开关状态')
-// 新状态胶囊：root scope shell.overlay，外壳 dsh-fed-capsule。
-assert.ok(clientText.includes("inject('shell.overlay'"), '应注入 root scope 的 shell.overlay 状态胶囊')
+// 状态胶囊两处：输入框左侧 conversation.input.left（精简版）+ 输入框下方状态条 conversation.composer.dock（原版）。
+assert.ok(clientText.includes("inject('conversation.input.left'"), '应注入 conversation.input.left 状态胶囊')
+assert.ok(clientText.includes("inject('conversation.composer.dock'"), '应注入 conversation.composer.dock 状态胶囊（下方状态条）')
 assert.ok(clientText.includes('dsh-fed-capsule'), '应有状态胶囊外壳 dsh-fed-capsule')
+// 输入框内精简版：状态点 + 纯数字（String(peers.length)）；下方状态条原版：状态点 + 「联邦网络 · N 节点」。
+assert.ok(clientText.includes("variant === 'bar'"), '应有 variant 区分两处胶囊呈现')
+assert.ok(clientText.includes('String(peers.length)'), '输入框内胶囊计数应为纯数字')
+assert.ok(clientText.includes('dsh-fed-capsule-bar'), '下方状态条应有原版胶囊样式 dsh-fed-capsule-bar')
 
 // 2. 真正加载 client.js 的模块定义（mock window.__ModuleLoader__）。
 let captured = null
@@ -68,9 +74,9 @@ const ctx = {
 }
 clientHalf.apply(ctx)
 
-assert.deepEqual(injected, ['plugins.tab', 'shell.overlay'],
-  '应同时注入 plugins.tab 完整面板与 shell.overlay 状态胶囊（均 root scope）')
-assert.equal(registered.length, 2, '应注册恰好两个条目：面板 tab + 状态胶囊')
+assert.deepEqual(injected, ['plugins.tab', 'conversation.input.left', 'conversation.composer.dock'],
+  '应注入 plugins.tab 面板 + 输入框内胶囊 + 下方状态条胶囊')
+assert.equal(registered.length, 3, '应注册恰好三个条目：面板 tab + 输入框内胶囊 + 状态条胶囊')
 const tab = registered[0]
 assert.equal(tab.meta.name, 'plugins.tab')
 assert.equal(tab.meta.id, 'dsh-federation', 'tab id 应稳定，便于 owner 按 id 寻址')
@@ -80,10 +86,17 @@ assert.equal(tab.meta.label(), '联邦网络', '中文 locale 下 label 应为�
 assert.equal(typeof tab.component, 'function', '应提供渲染 tab 内容的组件')
 
 const capsule = registered[1]
-assert.equal(capsule.meta.name, 'shell.overlay')
-assert.equal(capsule.meta.id, 'dsh-federation-status', '状态胶囊 id 应唯一，不与浮层官方条目冲突')
-assert.equal(capsule.meta.order, 8)
+assert.equal(capsule.meta.name, 'conversation.input.left')
+assert.equal(capsule.meta.id, 'dsh-federation-status', '状态胶囊 id 应唯一，不与工具行官方条目冲突')
+assert.equal(capsule.meta.order, -8, 'order 为负，排在工具行左侧靠前位置（模型选择器之前）')
 assert.equal(capsule.meta.label(), '联邦网络')
 assert.equal(typeof capsule.component, 'function', '应提供渲染状态胶囊的组件')
 
-console.log('PASS 联邦入口槽位：root scope plugins.tab 完整面板 + shell.overlay 状态胶囊，注册元数据与 label thunk 正确')
+const barCapsule = registered[2]
+assert.equal(barCapsule.meta.name, 'conversation.composer.dock')
+assert.equal(barCapsule.meta.id, 'dsh-federation-status-bar', '状态条胶囊 id 应唯一')
+assert.equal(barCapsule.meta.order, -8)
+assert.equal(barCapsule.meta.label(), '联邦网络')
+assert.equal(typeof barCapsule.component, 'function', '应提供渲染状态条胶囊的组件')
+
+console.log('PASS 联邦入口槽位：plugins.tab 面板 + 输入框内 conversation.input.left 极简胶囊 + 下方 conversation.composer.dock 原版胶囊，注册元数据与 label thunk 正确')

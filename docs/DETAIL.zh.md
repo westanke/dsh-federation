@@ -6,7 +6,7 @@
 
 配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设唯一 peerId，两端必须一致的项（共享密钥 / 传输模式 / 会合方式 / 房间码 / Git 平台与仓库）对齐，本机项（端口 / 名单）各自设置，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。面板顶部有整段「联机规则」人话说明，每个字段按【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标注。关闭插件后该 tab 消失，其余页面不受影响。
 
-> **为什么入口是插件页 tab、状态胶囊在浮层**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在完整面板放 root scope 的 `plugins.tab`（插件页独立 tab），状态胶囊放同样 root scope 的 `shell.overlay` 浮层（只显示状态点 + 节点数，让人一眼看到是否在线），两者应用生命周期内只声明一次，不受会话切换影响。详见 `调查报告/` 下相关记录。
+> **为什么入口是插件页 tab、状态胶囊分两处显示**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在完整面板放 root scope 的 `plugins.tab`（插件页独立 tab），不受会话切换影响。状态胶囊按用户要求分两处显示：输入框工具行 `conversation.input.left`（模型选择器之前）放精简版（状态点 + 纯节点数，少占字符），输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」）。两处都是纯展示、共用同一份在线数据，新会话重建最多丢数字，不影响派活面板。详见 `调查报告/` 下相关记录。
 
 `transportMode: iroh`（默认）且配了会合发现时，自动走全互联：每台主机同时起一个 serve（在 `/federation/iroh-ticket` 公布 ticket）并从会合服务发现**其他所有**节点，为每个节点建一条 dial。任意两节点两两双向互连（A↔B、A↔C、B↔C），`irohRole` 与 `irohTicket` 都不用填——每台主机既是 server 也是 client。面板状态点反映 peer 在线情况，链路类型可在面板读取。只有没配会合发现时，`irohRole: serve/dial` + `irohTicket` 才保留原来的静态单连语义。
 
@@ -16,7 +16,7 @@
 
 ### 会话级槽位新会话丢 entry
 
-界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab）+ `shell.overlay`（状态胶囊浮层），应用生命周期内只声明一次，不受会话切换影响。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言同时注入两个 root scope 槽位、注册 id 与 label thunk。
+界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab）承载完整面板。状态胶囊是纯展示（非入口），可以放 session scope 槽位——现分两处：`conversation.input.left`（输入框内精简版）+ `conversation.composer.dock`（下方状态条原版），新会话重建最多丢数字、不影响派活。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言注入三处槽位、注册 id 与 label thunk。
 
 ### 端口 0 与空白名单 = 节点全灭
 

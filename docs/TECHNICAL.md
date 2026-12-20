@@ -159,7 +159,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **文件传输**（`test/file-transfer.mjs`）：分片 / 校验 / 落盘 / REST 读写删 / 取消 / ACL 全部通过。
 - **设置面板**（`test/config-settings.mjs`）：配置端点白名单 / 非法值拒绝 / 密钥不回明文 / 自动来源只读展示 / configEditor 持久化 / client 只暴露必要字段全部通过。
 - **未配置死锁回归**（issue IL4GLZ）：未配置 `peerId` 时 `/federation/config` 仍返回 200 + editable 字段、保存路由明确拒绝（而非 404），表单可从零配置；config 路由独立于 daemon 就绪，早退分支不再带走配置入口。
-- **入口槽位回归**（`test/entry-slot.mjs`）：真正加载 client 模块定义并调用 `apply`，断言同时注入 `plugins.tab` 完整面板（root scope、id `dsh-federation`）与 `shell.overlay` 状态胶囊（id `dsh-federation-status`）、label thunk 跟随 locale；静态断言旧胶囊外壳/popover/会话级 `composer.dock` 已移除。杜绝「新开会话没有联邦入口/看不到状态」。
+- **入口与状态胶囊槽位回归**（`test/entry-slot.mjs`）：真正加载 client 模块定义并调用 `apply`，断言注入三处——`plugins.tab` 完整面板（root scope、id `dsh-federation`）、`conversation.input.left` 输入框内精简胶囊（id `dsh-federation-status`，模型选择器之前）、`conversation.composer.dock` 输入框下方状态条原版胶囊（id `dsh-federation-status-bar`），label thunk 跟随 locale；静态断言旧胶囊外壳/popover 已移除。杜绝「新开会话没有联邦入口/看不到状态」。
 - **owner 令牌反查**（`test/owner-from-token.mjs`）：mock fetch 断言 Gitee param / GitHub Bearer 两种反查、反查失败短路不回显令牌、显式 owner 跳过请求。`configured` 只看 token+repo，不依赖反查结果。
 - **iroh 二进制下载**（`test/iroh-download.mjs`）：5 平台映射 / sha256 解析与文件名匹配 / 三源竞速（最快源胜出）/ 三源 sha 不一致拒绝（防投毒）/ 单源不可达降级 / 篡改与超限不落盘 / 下载后自动探测。真实网络实测 AtomGit 胜出（5.7MB，2s），落盘 sha256 与官方发布一致。
 - **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
@@ -171,4 +171,4 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 
 最初版本是纯空壳（`apply()` 空），面板恒显示「运行时未接入」，用于走通「写插件→安装→渲染」链路。外观语言沿用至今：状态点照抄官方 `StateDot`（`data-state` + `currentColor` 6px 核心、`inset:20%`），颜色只用 `--dsw-alias-*` 白名单 token。
 
-面板入口经历一次迁移：早期注入会话级 `conversation.composer.dock`（输入框下方胶囊 + popover），新会话声明重建时 entry 丢失；现改为 root scope 的 `plugins.tab` 独立 tab，四个分区直接铺开，不受会话切换影响。随后应「胶囊显示要有、最起码知道状态」的反馈，在同样 root scope 的 `shell.overlay` 浮层补回一个只显示状态点 + 节点数的胶囊（`dsh-federation-status`），与完整面板并存；两者都不随会话切换丢失。
+面板入口经历一次迁移：早期注入会话级 `conversation.composer.dock`（输入框下方胶囊 + popover），新会话声明重建时 entry 丢失；现改为 root scope 的 `plugins.tab` 独立 tab，四个分区直接铺开，不受会话切换影响。随后应「胶囊显示要有、最起码知道状态」的反馈补回状态胶囊；按用户要求现分两处显示：输入框工具行 `conversation.input.left`（模型选择器之前）放精简版（状态点 + 纯节点数，`dsh-federation-status`），输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」，`dsh-federation-status-bar`）。两处均为 session scope 纯展示组件，新会话重建最多丢数字、不影响派活；完整面板入口不随会话切换丢失。

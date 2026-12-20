@@ -6,6 +6,8 @@
  * 数据全部来自同源 REST /federation/*，由本插件 Host 半提供；daemon 缺席时显示「未启用」。
  *
  * 外观严格对齐 DSH Web：StateDot 的 data-state 状态点、紧凑胶囊、--dsw-alias-* 白名单 token。
+ * 状态胶囊放输入框工具行左侧（conversation.input.left，模型选择器 conversation.input.model 之前），
+ * 只显示状态点 + 节点数（极简字符），完整面板仍在 root scope 的 plugins.tab。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-federation',
@@ -174,11 +176,14 @@ window.__ModuleLoader__.load({
         // Git 平台下拉 + 令牌粘贴框并排（前下拉、后输入框）
         '.dsh-fed-gitrow{display:flex;gap:8px;align-items:flex-end;margin-bottom:7px;}',
         '.dsh-fed-gitrow>*{flex:1;min-width:0;}',
-        // 状态胶囊：shell.overlay 浮层 click-through，这里显式 opt back into pointer events
-        '.dsh-fed-capsule{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;',
-        'pointer-events:auto;user-select:none;white-space:nowrap;font-size:11px;',
-        'color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);',
-        'border:1px solid var(--dsw-alias-border-l1);border-radius:999px;}',
+        // 状态胶囊：输入框工具行内联小徽标（模型选择器之前），只占位一行高、不抢点击。
+        '.dsh-fed-capsule{display:inline-flex;align-items:center;gap:4px;',
+        'user-select:none;white-space:nowrap;font-size:12px;',
+        'color:var(--dsw-alias-label-secondary);}',
+        '.dsh-fed-capsule-count{font-variant-numeric:tabular-nums;}',
+        // 输入框下方状态条上的原版本胶囊：带底色边框的完整样式。
+        '.dsh-fed-capsule-bar{gap:6px;padding:3px 9px;',
+        'background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;}',
       ].join('')
     }
 
@@ -764,9 +769,12 @@ window.__ModuleLoader__.load({
       return FederationPanel
     }
 
-    // 状态胶囊：root scope 的 shell.overlay 浮层，任何会话都不丢 entry。
-    // 只显示状态点 + 节点数，让用户在输入框附近随时看到联邦是否在线；完整面板仍在 plugins.tab。
-    function makeCapsule(locale) {
+    // 状态胶囊两处显示（同一份数据、两种呈现）：
+    //   ① 输入框工具行左侧 conversation.input.left（模型选择器之前）：精简版，只显示状态点 + 节点数。
+    //   ② 输入框下方状态条 conversation.composer.dock：原版本，显示状态点 + 「联邦网络 · N 节点」。
+    // 两者都是 session scope 槽位，新会话重建时可能要重新注册——但胶囊是纯展示（非入口），
+    // 完整面板入口仍在 root scope 的 plugins.tab，不受影响；丢胶囊最多是看不到数字，不影响派活。
+    function makeCapsule(locale, variant) {
       function StatusCapsule() {
         const [localeId, setLocaleId] = useState(() => readLocaleId(locale))
         const [peers, setPeers] = useState([])
@@ -792,11 +800,13 @@ window.__ModuleLoader__.load({
         }, [])
         const state = !available ? 'warning' : (peers.length ? 'success' : 'idle')
         return h('div', {
-          className: 'dsh-fed-capsule',
+          className: variant === 'bar' ? 'dsh-fed-capsule dsh-fed-capsule-bar' : 'dsh-fed-capsule',
           title: `${t.label} · ${peers.length} ${t.peers}`,
         },
-          h('span', { className: 'dsh-fed-dot', 'data-state': state }),
-          h('span', null, `${t.label} · ${peers.length} ${t.peers}`))
+          h('span', { className: 'dsh-fed-dot', 'data-state': state, 'aria-hidden': 'true' }),
+          variant === 'bar'
+            ? h('span', { className: 'dsh-fed-capsule-label' }, `${t.label} · ${peers.length} ${t.peers}`)
+            : h('span', { className: 'dsh-fed-capsule-count' }, String(peers.length)))
       }
       return StatusCapsule
     }
@@ -806,8 +816,9 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const locale = ctx.get('locale')
         const FederationPanel = makePanel(locale)
-        const StatusCapsule = makeCapsule(locale)
-        // 完整面板入口（root scope tab）+ 状态胶囊（root scope 浮层），两者并存、都不随会话切换丢失。
+        const CompactCapsule = makeCapsule(locale, 'compact')
+        const BarCapsule = makeCapsule(locale, 'bar')
+        // 完整面板入口（root scope tab）+ 状态胶囊两处（输入框工具行左侧 + 输入框下方状态条）。
         const offTab = ctx.slots.inject('plugins.tab', () =>
           ctx.slots.register(
             {
@@ -818,17 +829,27 @@ window.__ModuleLoader__.load({
             },
             FederationPanel,
           ))
-        const offOverlay = ctx.slots.inject('shell.overlay', () =>
+        const offInput = ctx.slots.inject('conversation.input.left', () =>
           ctx.slots.register(
             {
-              name: 'shell.overlay',
+              name: 'conversation.input.left',
               id: 'dsh-federation-status',
-              order: 8,
+              order: -8,
               label: () => pick(readLocaleId(locale)).label,
             },
-            StatusCapsule,
+            CompactCapsule,
           ))
-        return () => { offTab?.(); offOverlay?.() }
+        const offDock = ctx.slots.inject('conversation.composer.dock', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.composer.dock',
+              id: 'dsh-federation-status-bar',
+              order: -8,
+              label: () => pick(readLocaleId(locale)).label,
+            },
+            BarCapsule,
+          ))
+        return () => { offTab?.(); offInput?.(); offDock?.() }
       },
     }
   },
