@@ -35,7 +35,7 @@ Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change
 
 Enabled only when both `peerId` and `listenPort` are set; otherwise the panel shows "not enabled". Give each side a different `peerId`/`listenPort`, list each other in `allowedPeers`, and set `dialHost/dialPort` on one side. Auth is via `authToken`: required for `direct` on non-loopback listens and for `iroh`.
 
-The panel "Settings" tab lists only hand-filled fields (peer ID / port / bind host / transport mode / whitelist / shared secret / rendezvous mode). Auto-derivable items — `hostId`, `gitToken`, `irohBinary`, `irohTicket`, default model — are read-only with their source, not in the form; secret inputs are password fields that only report "set or not" (no plaintext); empty means keep the current value. Saving writes back to the profile patch via `configEditor` and triggers a reload.
+The panel "Settings" tab lists only hand-filled fields (peer ID / port / bind host / transport mode / whitelist / shared secret / rendezvous mode). With `rendezvousBackend: git`, the Git platform dropdown and the Git token paste field sit side by side (the token may also come from an env var / token file; empty means keep the current value). Auto-derivable items — `hostId`, `irohBinary`, `irohTicket`, default model — are read-only with their source, not in the form; secret inputs are password fields that only report "set or not" (no plaintext); empty means keep the current value. The Save button is pinned at the top of the settings section (no scrolling to the bottom); it writes back to the profile patch via `configEditor` and triggers a reload, and gives an explicit message instead of silently disabling when no config editor is available.
 
 ## REST endpoints
 

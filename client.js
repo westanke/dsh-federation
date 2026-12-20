@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
         hRendezvousToken: 'Token for the http rendezvous service. Leave blank to keep.',
         hGitPlatform: 'Hosting platform of the private repo used for ticket exchange.',
         hGitRepo: 'Fixed private repo name for ticket exchange (not editable).',
-        hGitToken: 'Access token; source shown below. Read-only.',
+        hGitToken: 'Paste the Git access token; leave blank to keep current. May also come from env or a token file.',
         hHostId: 'Hardware-derived host identity; used to name the ticket file.',
         hIrohBinary: 'iroh executable; auto-detected from PATH.',
         hIrohTicket: 'P2P ticket; obtained from rendezvous when using iroh/mesh.',
@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
         hRendezvousToken: 'http 会合服务的令牌；留空表示保持不变。',
         hGitPlatform: '交换 ticket 所用私有仓库的托管平台。',
         hGitRepo: '交换 ticket 用的固定私有仓库名（不可修改）。',
-        hGitToken: '访问令牌；来源见下方，只读不手填。',
+        hGitToken: '粘贴 Git 访问令牌；留空表示维持原值。也可从环境变量或令牌文件获取。',
         hHostId: '硬件派生的主机身份，用于命名 ticket 文件。',
         hIrohBinary: 'iroh 可执行程序，从 PATH 自动探测。',
         hIrohTicket: 'P2P ticket；用 iroh/mesh 时从会合服务获取。',
@@ -154,9 +154,12 @@ window.__ModuleLoader__.load({
         'background:var(--dsw-alias-bg-layer-0);border:1px solid var(--dsw-alias-border-l1);}',
         '.dsh-fed-auto b{font-weight:600;}',
         '.dsh-fed-selrow{margin-bottom:7px;}',
-        '.dsh-fed-selrow select{width:100%;box-sizing:border-box;padding:6px 8px;font-family:inherit;font-size:12px;',
+        '.dsh-fed-selrow select,.dsh-fed-gitrow select{width:100%;box-sizing:border-box;padding:6px 8px;font-family:inherit;font-size:12px;',
         'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-0);',
         'border:1px solid var(--dsw-alias-border-l1);border-radius:7px;}',
+        // Git 平台下拉 + 令牌粘贴框并排（前下拉、后输入框）
+        '.dsh-fed-gitrow{display:flex;gap:8px;align-items:flex-end;margin-bottom:7px;}',
+        '.dsh-fed-gitrow>*{flex:1;min-width:0;}',
         // 状态胶囊：shell.overlay 浮层 click-through，这里显式 opt back into pointer events
         '.dsh-fed-capsule{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;',
         'pointer-events:auto;user-select:none;white-space:nowrap;font-size:11px;',
@@ -544,6 +547,14 @@ window.__ModuleLoader__.load({
             !cfg
               ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.off)
               : h('div', { style: { marginTop: 8 } },
+                // 保存按钮放顶部：设置项多，移动端滚到底容易看不见；不可用时不静默灰掉，点击给明确提示。
+                h('button', {
+                  className: 'dsh-fed-btn', style: { marginBottom: 10 },
+                  disabled: cfgBusy, onClick: saveConfig,
+                }, cfgBusy ? t.settingsSaving : t.settingsSave),
+                cfgOut && h('div', {
+                  className: 'dsh-fed-out', 'data-ok': cfgOut.ok ? '1' : '0',
+                }, cfgOut.text),
                 // 必填/可编辑字段：每项带用途说明小字 + 默认值 placeholder
                 h('div', { className: 'dsh-fed-field' },
                   h('label', null, t.fPeerId),
@@ -627,14 +638,26 @@ window.__ModuleLoader__.load({
                     onChange: e => setCfgSecret('rendezvousToken', e.target.value),
                   })),
                 cfgDraft.rendezvousBackend === 'git' && h('div', null,
-                  h('div', { className: 'dsh-fed-selrow' },
-                    h('label', null, t.fGitPlatform),
-                    hintEl(t.hGitPlatform),
-                    h('select', {
-                      value: cfgDraft.gitPlatform ?? 'gitee',
-                      'aria-label': t.fGitPlatform,
-                      onChange: e => setCfgField('gitPlatform', e.target.value),
-                    }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
+                  // 前：平台下拉；后：令牌粘贴框（留空=维持原值）
+                  h('div', { className: 'dsh-fed-gitrow' },
+                    h('div', null,
+                      h('label', null, t.fGitPlatform),
+                      hintEl(t.hGitPlatform),
+                      h('select', {
+                        value: cfgDraft.gitPlatform ?? 'gitee',
+                        'aria-label': t.fGitPlatform,
+                        onChange: e => setCfgField('gitPlatform', e.target.value),
+                      }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
+                    h('div', null,
+                      h('label', null, `${t.fGitToken}`),
+                      hintEl(t.hGitToken),
+                      h('input', {
+                        className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
+                        value: cfgSecrets.gitToken ?? '',
+                        placeholder: cfg.secrets?.gitToken ? t.settingsSet : t.settingsUnset,
+                        'aria-label': t.fGitToken,
+                        onChange: e => setCfgSecret('gitToken', e.target.value),
+                      }))),
                   // Git 所有者由令牌反查，仓库名固定不可改——两者都只读展示在下方自动项，不再给输入框
                   h('div', { className: 'dsh-fed-field' },
                     h('label', null, t.fGitRepo),
@@ -655,13 +678,6 @@ window.__ModuleLoader__.load({
                   `${t.fIrohTicket}: ${cfg.auto?.irohTicket?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.irohTicket?.source || '—'}`),
                 h('div', { className: 'dsh-fed-auto' },
                   `${t.fModel}: ${cfg.auto?.model?.provider ?? '—'} / ${cfg.auto?.model?.model ?? '—'}`),
-                h('button', {
-                  className: 'dsh-fed-btn', style: { marginTop: 8 },
-                  disabled: cfgBusy || !cfg.writable, onClick: saveConfig,
-                }, cfgBusy ? t.settingsSaving : t.settingsSave),
-                cfgOut && h('div', {
-                  className: 'dsh-fed-out', 'data-ok': cfgOut.ok ? '1' : '0',
-                }, cfgOut.text),
               )),
         )
       }

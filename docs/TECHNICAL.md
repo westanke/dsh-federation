@@ -35,7 +35,7 @@
 
 `peerId` + `listenPort` 都填了才启用，否则面板显示「未启用」。两端各配不同 peerId/listenPort，`allowedPeers` 互列，一端填 `dialHost/dialPort` 主动拨号。鉴权统一用 `authToken`：`direct` 监听非回环时必填，`iroh` 必填。
 
-面板「设置」tab 只暴露必须手填项（peerId / 端口 / 绑定地址 / 传输模式 / 白名单 / 共享密钥 / 会合方式）；`hostId`、`gitToken`、`irohBinary`、`irohTicket`、默认模型自动获取或经会合发现，只读展示来源不进表单；密钥用密码框、只回「是否已设置」不回明文，留空维持原值。保存经 `configEditor` 写回 profile patch 并触发重载。
+面板「设置」tab 只暴露必须手填项（peerId / 端口 / 绑定地址 / 传输模式 / 白名单 / 共享密钥 / 会合方式）；`rendezvousBackend: git` 时 Git 平台下拉与 Git 令牌粘贴框并排（令牌也可走环境变量 / 令牌文件，留空维持原值）。`hostId`、`irohBinary`、`irohTicket`、默认模型自动获取或经会合发现，只读展示来源不进表单；密钥用密码框、只回「是否已设置」不回明文，留空维持原值。保存按钮固定在设置区顶部（不必滚到最底），经 `configEditor` 写回 profile patch 并触发重载；无配置编辑器时点击给明确提示而非静默灰掉。
 
 ## REST 端点
 

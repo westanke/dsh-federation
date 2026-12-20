@@ -88,6 +88,10 @@ async function main() {
   }
   assert.equal(d.secrets.authToken, true, 'authToken 应回已设置布尔')
   assert.equal(d.secrets.rendezvousToken, true)
+  // issue IL4HCQ：gitToken 纳入可编辑白名单+密钥集合，secrets 回布尔不回明文。
+  assert.equal(d.secrets.gitToken, false, '未配置 gitToken 时 secrets 应回 false')
+  assert.ok(Object.hasOwn(d.fields, 'gitToken'), 'fields 应含 gitToken')
+  assert.equal(d.fields.gitToken.type, 'secret', 'gitToken 字段类型应为 secret')
   const raw = JSON.stringify(d)
   assert.ok(!raw.includes('SUPER-SECRET'), 'GET 响应不得回明文 authToken')
   assert.ok(!raw.includes('RV-SECRET'), 'GET 响应不得回明文 rendezvousToken')
@@ -103,7 +107,7 @@ async function main() {
   assert.ok(Object.hasOwn(d.auto, 'gitRepo'), 'auto 应含 gitRepo 固定值')
   assert.equal(d.auto.gitRepo.value, 'federation-RENDEZVOUS', 'gitRepo 应固定')
   assert.equal(d.auto.gitRepo.source, 'fixed', 'gitRepo 来源应为 fixed')
-  for (const k of ['hostId', 'gitToken', 'irohBinary', 'irohTicket', 'model', 'gitToken', 'sharedSecret', 'gitOwner', 'gitRepo']) {
+  for (const k of ['hostId', 'irohBinary', 'irohTicket', 'model', 'sharedSecret', 'gitOwner', 'gitRepo']) {
     assert.ok(!Object.hasOwn(d.editable, k), `${k} 不应出现在可编辑字段`)
   }
 
@@ -140,19 +144,21 @@ async function main() {
   }
   const s2 = await start(editor, 39332)
   const ok = await call(s2.routes, '/federation/config/save', {
-    peerId: 'A2', listenPort: 39222, authToken: 'NEW-SECRET',
+    peerId: 'A2', listenPort: 39222, authToken: 'NEW-SECRET', gitToken: 'ghp_NEWTOKEN',
   })
   assert.equal(ok.payload.ok, true, '有 editor 应保存成功')
   assert.equal(ok.payload.restarting, true)
   assert.equal(saved.peerId, 'A2')
   assert.equal(saved.listenPort, 39222)
   assert.equal(saved.authToken, 'NEW-SECRET', '密钥非空应写回')
+  assert.equal(saved.gitToken, 'ghp_NEWTOKEN', 'gitToken 非空应写回 patch')
   // 密钥留空 = 维持原值，不写回（fn 收到的 current 不含该键改动）。
   const s3 = await start(editor, 39333)
   saved = null
-  const blank = await call(s3.routes, '/federation/config/save', { peerId: 'A3', authToken: '' })
+  const blank = await call(s3.routes, '/federation/config/save', { peerId: 'A3', authToken: '', gitToken: '' })
   assert.equal(blank.payload.ok, true)
   assert.equal(saved.authToken, 'SUPER-SECRET', '密钥留空应保留原值')
+  assert.equal(saved.gitToken, undefined, 'gitToken 留空不写回（current 无此键）')
   assert.equal(saved.peerId, 'A3')
 
   // 6. 未配置 peerId / daemon 未就绪时，配置面板路由仍可读可写（issue IL4GLZ 死锁回归）。
@@ -181,6 +187,10 @@ async function main() {
   assert.ok(client.includes("type: 'password'"), '密钥输入框应为 password')
   assert.ok(client.includes('t.settingsAuto'), '自动获取项应有只读展示')
   assert.ok(!client.includes("setCfgField('hostId'"), 'hostId 不应有可编辑输入')
+  // issue IL4HCQ：gitToken 手填框 + 平台下拉并排，保存按钮在设置区顶部。
+  assert.ok(client.includes("setCfgSecret('gitToken'"), 'gitToken 应有手填输入（password 草稿）')
+  assert.ok(client.includes('dsh-fed-gitrow'), 'Git 平台下拉与令牌框应并排容器')
+  assert.ok(client.includes("disabled: cfgBusy, onClick: saveConfig"), '保存按钮不应因 writable 灰化')
 
   // 清理所有 daemon 的 effect，避免 TCP server / 定时器残留导致进程挂住。
   for (const dispose of allDisposers) { try { await dispose?.() } catch { /* ignore */ } }

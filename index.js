@@ -75,8 +75,9 @@ const EDITABLE_CONFIG = {
   rendezvousNetwork: v => typeof v === 'string' && v.length <= 128,
   rendezvousToken: v => typeof v === 'string' && v.length <= 256,
   gitPlatform: v => ['gitee', 'github', 'atomgit'].includes(v),
+  gitToken: v => typeof v === 'string' && v.length <= 512,
 }
-const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken']
+const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken', 'gitToken']
 
 export function apply(ctx, config = {}) {
   const startedAtMs = Date.now()
@@ -172,6 +173,7 @@ export function apply(ctx, config = {}) {
         const secrets = {
           authToken: !!authToken,
           rendezvousToken: !!rendezvousToken,
+          gitToken: !!gitTokenLoaded.token,
         }
         const auto = {
           hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
