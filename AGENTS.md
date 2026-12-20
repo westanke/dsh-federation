@@ -135,6 +135,7 @@ test/*.mjs               ← e2e（17 套）
 - `默认模型优先级` — 单次 params > 运行时 `/federation/model` > config > 宿主默认。
 - `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`；机器向内容写进 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`，别堆回 README（README 只留快速上手）。
 - `会话级槽位新会话丢 entry` — 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位，新会话声明重建时 entry 丢失；用 root scope 的 `plugins.tab` 之类。回归见 `test/entry-slot.mjs`。
+- `Release 资产 302 不跟跳` — Gitee release 下载链接会 302 到 `attach_files`，必须显式 `redirect:'follow'`（裸 curl 不跟跳）；且三站速度差异极大（本机实测 AtomGit 0.43s / Gitee 3.78s / GitHub 60s 超时），下载二进制不能只挂一个源。三源竞速 + sha256 交叉校验，回归见 `test/iroh-download.mjs`。
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 

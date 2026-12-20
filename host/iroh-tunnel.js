@@ -9,7 +9,9 @@
  */
 import { spawn } from 'node:child_process'
 import net from 'node:net'
+import { existsSync } from 'node:fs'
 import { irohServeArgs } from './transport.js'
+import { binaryPathForPlatform, defaultDownloadDir } from './iroh-download.js'
 
 /** 从 stdout/stderr 抓 `TICKET=<ticket>`（与桥侧 iroh.ts 同款正则）。 */
 export function extractTicket(text) {
@@ -19,11 +21,13 @@ export function extractTicket(text) {
   return ticket.length > 8 ? ticket : null
 }
 
-/** 二进制解析：显式 config > IROH_SERVE_BIN > PATH 上的 iroh-serve。 */
+/** 二进制解析：显式 config > IROH_SERVE_BIN > 面板下载的二进制 > PATH 上的 iroh-serve。 */
 export function resolveIrohBinary(configured) {
   if (typeof configured === 'string' && configured.trim()) return configured.trim()
   const env = process.env.IROH_SERVE_BIN?.trim()
   if (env) return env
+  const downloaded = binaryPathForPlatform(defaultDownloadDir(), process.platform, process.arch)
+  if (downloaded && existsSync(downloaded)) return downloaded
   return 'iroh-serve'
 }
 

@@ -17,3 +17,9 @@
 ### 会话级槽位新会话丢 entry
 
 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab）+ `shell.overlay`（状态胶囊浮层），应用生命周期内只声明一次，不受会话切换影响。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言同时注入两个 root scope 槽位、注册 id 与 label thunk。
+
+### Release 资产 302 不跟跳
+
+Gitee release 的下载链接不是直链：请求 `releases/download/<tag>/<asset>` 会 302 到 `attach_files/<id>/download/<asset>`。裸 `curl` 默认不跟跳，拿到的是 HTML 跳转页而不是二进制（把 HTML 当 iroh 程序落盘会在启动时报格式错）。Node `fetch` 默认 `redirect:'follow'`，但显式写上更保险。
+
+只挂一个源还不够：本机实测同一份 5.7MB 二进制，AtomGit 0.43s、Gitee 3.78s、GitHub 60s 超时（只到 2MB）。所以 `host/iroh-download.js` 对三个源同时发起下载，谁先完整拿到且 sha256 匹配谁胜出，其余立即 abort；sha256 也从三源分别取并交叉验证一致才放行，防单源投毒。单源 20s 超时、64MB 上限，失败只回固定码，不回显宿主路径。回归见 `test/iroh-download.mjs`。

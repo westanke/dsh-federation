@@ -53,6 +53,7 @@
 | GET | `/federation/health` | 传输/peer/会合/任务/房间状态 + 运行时长 + 历史统计 |
 | GET | `/federation/config` | 设置面板读：可编辑字段当前值 + 密钥是否已设置（不回明文）+ 自动获取项来源 |
 | POST | `/federation/config/save` | 设置面板写：白名单字段校验后经 configEditor 写回 patch；未知字段/非法值拒绝，无编辑器时明确拒绝 |
+| POST | `/federation/iroh/download` | 按平台/架构从 AtomGit / Gitee / GitHub 三源竞速下载 iroh-serve，sha256 交叉校验后落盘 `var/iroh/`；返回胜出源与路径 |
 
 ### 健壮性
 
@@ -98,6 +99,7 @@
 iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层。
 
 - **二进制**：设 `irohBinary` 或环境变量 `IROH_SERVE_BIN` 指向 `iroh-serve`。预编译 linux-amd64 在 `artifacts/iroh-serve/`，要求 GLIBC ≥ 2.29。
+- **面板一键下载**：传输模式选 `iroh` / `mesh` 后，设置区出现「iroh 程序下载」——平台下拉默认识别当前系统（5 种平台），点下载即由服务端三源竞速（AtomGit / Gitee / GitHub，实测 0.43s / 3.78s / GitHub 60s 超时）、三源 sha256 交叉验证一致才落盘到 `var/iroh/`，下载后 `resolveIrohBinary` 自动探测启用，无需手填路径。单源 20s 超时、64MB 上限；失败只回固定码，不回显宿主路径。
 - **serve 端**：`transportMode: iroh`、`irohRole: serve`、`peerId`、`listenPort`、`allowedPeers`、`authToken`。启动后从 `GET /federation/iroh-ticket` 取 ticket，或看日志 `ticket ready`。
 - **dial 端**：`transportMode: iroh`、`irohRole: dial`、`irohTicket` 填上面 ticket、`allowedPeers`/`authToken` 一致、`irohLocalPort` 可留 0。
 - **relay**：`irohRelayMode: ap` 走 n0 亚太公共 relay（ticket 生成约 10s）；`custom` + `irohRelayUrl` 自建；留空用二进制默认。
@@ -127,6 +129,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 | daemon | `host/daemon.js` | 状态机：hello/peers/invoke/room，入站去重 + 固定码 |
 | 传输 | `host/local-transport.js` / `host/transport.js` | 真 TCP + NDJSON 编解码 |
 | iroh 隧道 | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve 子进程 + ticket 配对 + 本地转发 |
+| iroh 下载 | `host/iroh-download.js` | 平台→资产白名单映射、三源竞速、sha256 交叉校验、安全落盘 `var/iroh/` |
 | 会合服务 | `host/rendezvous-server.js` / `host/rendezvous-client.js` | 第三方登记/查询，NAT 后自动交换 ticket |
 | Git 会合 | `host/git-rendezvous.js` / `host/host-id.js` | 三平台私有仓库交换 + 硬件 ID 命名 + 自动建私仓 + 限流退避 |
 | 派活历史 | `host/invoke-store.js` | JSONL 落盘/过滤/统计，出站与入站双向记录 |
@@ -149,8 +152,9 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **未配置死锁回归**（issue IL4GLZ）：未配置 `peerId` 时 `/federation/config` 仍返回 200 + editable 字段、保存路由明确拒绝（而非 404），表单可从零配置；config 路由独立于 daemon 就绪，早退分支不再带走配置入口。
 - **入口槽位回归**（`test/entry-slot.mjs`）：真正加载 client 模块定义并调用 `apply`，断言同时注入 `plugins.tab` 完整面板（root scope、id `dsh-federation`）与 `shell.overlay` 状态胶囊（id `dsh-federation-status`）、label thunk 跟随 locale；静态断言旧胶囊外壳/popover/会话级 `composer.dock` 已移除。杜绝「新开会话没有联邦入口/看不到状态」。
 - **owner 令牌反查**（`test/owner-from-token.mjs`）：mock fetch 断言 Gitee param / GitHub Bearer 两种反查、反查失败短路不回显令牌、显式 owner 跳过请求。`configured` 只看 token+repo，不依赖反查结果。
+- **iroh 二进制下载**（`test/iroh-download.mjs`）：5 平台映射 / sha256 解析与文件名匹配 / 三源竞速（最快源胜出）/ 三源 sha 不一致拒绝（防投毒）/ 单源不可达降级 / 篡改与超限不落盘 / 下载后自动探测。真实网络实测 AtomGit 胜出（5.7MB，2s），落盘 sha256 与官方发布一致。
 - **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
-- **全量**：18 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / entry-slot / enhancements / file-transfer / git-rendezvous / hardening / iroh / mesh / owner-from-token / package-consistency / reconnect / reliability / rendezvous / room-store）。
+- **全量**：19 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / entry-slot / enhancements / file-transfer / git-rendezvous / hardening / iroh / iroh-download / mesh / owner-from-token / package-consistency / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

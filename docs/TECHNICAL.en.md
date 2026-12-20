@@ -53,6 +53,7 @@ All endpoints are same-origin under `/federation/`.
 | GET | `/federation/health` | transport/peer/rendezvous/task/room status + uptime + history stats |
 | GET | `/federation/config` | settings-panel read: editable fields + whether secrets are set (no plaintext) + auto-derived item sources |
 | POST | `/federation/config/save` | settings-panel write: whitelist validation then configEditor write-back; unknown fields/invalid values rejected, no editor → explicit refusal |
+| POST | `/federation/iroh/download` | race-download iroh-serve by platform/arch from AtomGit / Gitee / GitHub; cross-verify sha256, save to `var/iroh/`; returns winning source and path |
 
 ### Hardening
 
@@ -98,6 +99,7 @@ All endpoints are same-origin under `/federation/`.
 iroh-serve is a pure TCP tunnel — it only moves bytes and never touches federation NDJSON; only the transport layer swaps.
 
 - **Binary**: set `irohBinary` or env `IROH_SERVE_BIN` to `iroh-serve`. The prebuilt linux-amd64 under `artifacts/iroh-serve/` needs GLIBC ≥ 2.29.
+- **One-click panel download**: once transport mode is `iroh` / `mesh`, the settings section shows "iroh binary download" — a platform dropdown pre-selected to the current OS (5 platforms). Download triggers a server-side race across AtomGit / Gitee / GitHub (measured 0.43s / 3.78s / GitHub 60s timeout); sha256 is cross-verified across all three mirrors before saving to `var/iroh/`. `resolveIrohBinary` then auto-detects it — no manual path entry. Per-source 20s timeout, 64MB cap; failures return fixed codes only, never host paths.
 - **serve side**: `transportMode: iroh`, `irohRole: serve`, `peerId`, `listenPort`, `allowedPeers`, `authToken`. Get `ticket` from `GET /federation/iroh-ticket` or the `ticket ready` log line.
 - **dial side**: `transportMode: iroh`, `irohRole: dial`, `irohTicket` = that ticket, same `allowedPeers`/`authToken`; `irohLocalPort` may stay 0.
 - **relay**: `irohRelayMode: ap` for the n0 Asia-Pacific public relay (ticket generation ≈10s); `custom` + `irohRelayUrl` for self-hosted; leave empty for the binary default.
@@ -127,6 +129,7 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 | daemon | `host/daemon.js` | state machine: hello/peers/invoke/room, bounded inbound dedup + fixed codes |
 | transport | `host/local-transport.js` / `host/transport.js` | real TCP + NDJSON codec |
 | iroh tunnel | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve subprocess + ticket pairing + local forwarding |
+| iroh download | `host/iroh-download.js` | platform→asset allowlist, three-mirror race, sha256 cross-verification, safe save to `var/iroh/` |
 | rendezvous | `host/rendezvous-server.js` / `host/rendezvous-client.js` | third-party register/query, ticket exchange behind NAT |
 | Git rendezvous | `host/git-rendezvous.js` / `host/host-id.js` | three-platform private repo exchange + hardware ID + auto-create + backoff |
 | history | `host/invoke-store.js` | JSONL persistence/filter/stats, both directions |
@@ -150,7 +153,8 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Entry-slot regression** (`test/entry-slot.mjs`): truly loads the client module definition and calls `apply`, asserting both the `plugins.tab` full panel (root scope, id `dsh-federation`) and the `shell.overlay` status capsule (id `dsh-federation-status`) are injected, with a locale-following label thunk; static assertions confirm the old capsule shell / popover / session-scoped `composer.dock` are gone. Prevents "new sessions have no entry / no status".
 - **Owner-from-token** (`test/owner-from-token.mjs`): mock fetch asserts Gitee param / GitHub Bearer resolution, failure short-circuit without echoing the token, and skipping the request when an explicit owner is given. `configured` depends only on token+repo, not on resolution.
 - **Settings fields simplified** (issue IL4H07): removed the hand-filled Git owner, fixed the repo name read-only; every editable field gains a usage hint and a default-value placeholder. `engines.dsh` widened to `>=0.3.0-rc.1 <0.4.0` (compatible with 0.3.0-rc.1 onward).
-- **Full suite**: 18 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, entry-slot, enhancements, file-transfer, git-rendezvous, hardening, iroh, mesh, owner-from-token, package-consistency, reconnect, reliability, rendezvous, room-store).
+- **iroh binary download** (`test/iroh-download.mjs`): 5 platform mappings / sha256 parsing and filename match / three-mirror race (fastest wins) / reject disagreeing sha256 across mirrors (anti-poisoning) / degrade when one mirror is down / tampered or oversized payloads never saved / auto-detection after save. Real-network run: AtomGit won (5.7MB, 2s), saved sha256 matches the official release.
+- **Full suite**: 19 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, entry-slot, enhancements, file-transfer, git-rendezvous, hardening, iroh, iroh-download, mesh, owner-from-token, package-consistency, reconnect, reliability, rendezvous, room-store).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History

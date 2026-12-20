@@ -23,6 +23,9 @@ import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor } from './host/executor.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
 import { resolveIrohBinary } from './host/iroh-tunnel.js'
+import {
+  downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
+} from './host/iroh-download.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -188,6 +191,12 @@ export function apply(ctx, config = {}) {
           available: true,
           writable: !!ctx.get?.('configEditor'),
           editable, secrets, auto,
+          irohDownload: {
+            platform: process.platform, arch: process.arch,
+            asset: assetForPlatform(process.platform, process.arch)?.asset || null,
+            platforms: supportedPlatforms(),
+            installed: auto.irohBinary.value.startsWith(defaultDownloadDir()),
+          },
           fields: Object.fromEntries(Object.keys(EDITABLE_CONFIG).map(k => [k, {
             type: SECRET_CONFIG_KEYS.includes(k) ? 'secret' : (Array.isArray(editable[k]) ? 'list' : typeof editable[k]),
           }])),
@@ -237,7 +246,29 @@ export function apply(ctx, config = {}) {
         }
       },
     })
-    return () => { offConfigGet(); offConfigPost() }
+    // iroh 二进制按系统下载：三源竞速 + sha256 交叉校验，落盘工作区 var/iroh。
+    // 本机管理操作，不依赖 daemon 就绪（未配置 peerId 时也能先下好二进制）。
+    const offIrohDownload = ctx.webServer.register({
+      kind: 'exact', path: '/federation/iroh/download',
+      handler: async (req, res) => {
+        let body = {}
+        try { body = await readBody(req) || {} }
+        catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+        const platform = typeof body.platform === 'string' && body.platform
+          ? body.platform : process.platform
+        const arch = typeof body.arch === 'string' && body.arch ? body.arch : process.arch
+        if (!assetForPlatform(platform, arch)) {
+          json(res, 400, { ok: false, code: 'unsupported-platform' }); return
+        }
+        try {
+          const result = await downloadIrohBinary({ platform, arch })
+          json(res, result.ok ? 200 : 502, result)
+        } catch {
+          json(res, 200, { ok: false, code: 'runtime-error' })
+        }
+      },
+    })
+    return () => { offConfigGet(); offConfigPost(); offIrohDownload() }
   }, 'federation.config')
 
   if (!peerId || !ready) {

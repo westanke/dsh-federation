@@ -54,6 +54,10 @@ window.__ModuleLoader__.load({
         hGitToken: 'Paste the Git access token; leave blank to keep current. May also come from env or a token file.',
         hHostId: 'Hardware-derived host identity; used to name the ticket file.',
         hIrohBinary: 'iroh executable; auto-detected from PATH.',
+        irohDownload: 'iroh binary download',
+        hIrohDownload: 'Auto-detects your OS; races AtomGit / Gitee / GitHub, verifies SHA-256, saves to var/iroh/. Used automatically after download.',
+        irohPlatform: 'Platform', irohDownloadBtn: 'Download',
+        irohDownloading: 'Downloading…', irohDownloaded: 'Downloaded from', irohInstalled: 'installed',
         hIrohTicket: 'P2P ticket; obtained from rendezvous when using iroh/mesh.',
         hModel: 'Default model for dispatched tasks; follows host default if unset.',
       },
@@ -96,6 +100,10 @@ window.__ModuleLoader__.load({
         hGitToken: '粘贴 Git 访问令牌；留空表示维持原值。也可从环境变量或令牌文件获取。',
         hHostId: '硬件派生的主机身份，用于命名 ticket 文件。',
         hIrohBinary: 'iroh 可执行程序，从 PATH 自动探测。',
+        irohDownload: 'iroh 程序下载',
+        hIrohDownload: '自动识别系统，三源（AtomGit / Gitee / GitHub）竞速下载，SHA-256 校验后存到 var/iroh/，下载后自动启用。',
+        irohPlatform: '平台', irohDownloadBtn: '下载',
+        irohDownloading: '下载中…', irohDownloaded: '已从', irohInstalled: '已安装',
         hIrohTicket: 'P2P ticket；用 iroh/mesh 时从会合服务获取。',
         hModel: '派活使用的默认模型；不填则跟随宿主默认。',
       },
@@ -205,6 +213,9 @@ window.__ModuleLoader__.load({
         const [cfgSecrets, setCfgSecrets] = useState({}) // 密钥草稿（空=维持原值）
         const [cfgBusy, setCfgBusy] = useState(false)
         const [cfgOut, setCfgOut] = useState(null)
+        const [irohPlatform, setIrohPlatform] = useState('')   // "platform-arch"
+        const [irohBusy, setIrohBusy] = useState(false)
+        const [irohOut, setIrohOut] = useState(null)
         const t = pick(localeId)
 
         const refresh = useCallback(async () => {
@@ -368,6 +379,7 @@ window.__ModuleLoader__.load({
             setCfg(d)
             setCfgDraft({ ...(d.editable || {}) })
             setCfgSecrets({})
+            if (d.irohDownload) setIrohPlatform(`${d.irohDownload.platform}-${d.irohDownload.arch}`)
           } catch { setCfg(null) }
         }, [])
         useEffect(() => {
@@ -402,6 +414,25 @@ window.__ModuleLoader__.load({
           } catch (e) {
             setCfgOut({ ok: false, text: String(e?.message ?? 'failed') })
           } finally { setCfgBusy(false) }
+        }
+
+        // iroh 二进制下载：三源竞速由服务端完成，面板只选平台并展示结果。
+        const downloadIroh = async () => {
+          if (irohBusy || !irohPlatform) return
+          const [platform, arch] = irohPlatform.split('-')
+          setIrohBusy(true)
+          setIrohOut(null)
+          try {
+            const d = await getJSON('/federation/iroh/download', { platform, arch })
+            if (d.ok) {
+              setIrohOut({ ok: true, text: `${t.irohDownloaded} ${d.source} · ${d.asset}` })
+              refreshConfig()
+            } else {
+              setIrohOut({ ok: false, text: d.code || 'failed' })
+            }
+          } catch (e) {
+            setIrohOut({ ok: false, text: String(e?.message ?? 'failed') })
+          } finally { setIrohBusy(false) }
         }
 
         const state = !available ? 'idle' : busy ? 'warning' : out ? (out.ok ? 'success' : 'error') : 'success'
@@ -594,6 +625,31 @@ window.__ModuleLoader__.load({
                     'aria-label': t.fTransport,
                     onChange: e => setCfgField('transportMode', e.target.value),
                   }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
+                (cfgDraft.transportMode === 'iroh' || cfgDraft.transportMode === 'mesh')
+                  && h('div', { className: 'dsh-fed-field' },
+                    h('label', null, t.irohDownload),
+                    hintEl(t.hIrohDownload),
+                    h('div', { className: 'dsh-fed-gitrow' },
+                      h('select', {
+                        value: irohPlatform,
+                        'aria-label': t.irohPlatform,
+                        onChange: e => setIrohPlatform(e.target.value),
+                      }, (cfg.irohDownload?.platforms || []).map(p =>
+                        h('option', {
+                          key: `${p.platform}-${p.arch}`, value: `${p.platform}-${p.arch}`,
+                        }, `${p.platform}-${p.arch}`))),
+                      h('button', {
+                        className: 'dsh-fed-btn', disabled: irohBusy || !irohPlatform,
+                        onClick: downloadIroh,
+                      }, irohBusy ? t.irohDownloading : t.irohDownloadBtn),
+                    ),
+                    cfg.irohDownload?.installed
+                      && h('div', { className: 'dsh-fed-muted' },
+                        `${t.fIrohBinary}: ${t.irohInstalled}`),
+                    irohOut && h('div', {
+                      className: 'dsh-fed-out', 'data-ok': irohOut.ok ? '1' : '0',
+                    }, irohOut.text),
+                  ),
                 h('div', { className: 'dsh-fed-field' },
                   h('label', null, `${t.fAllowedPeers}`),
                   hintEl(t.hAllowedPeers),
