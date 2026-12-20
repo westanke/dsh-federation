@@ -45,6 +45,17 @@
 3. 换不掉的登记为例外：浏览器直连下载、需要 HTTP 语义的端点、管理面 `/federation/*`。例外清单写在 `docs/DETAIL.zh.md`。
 4. 失败只回固定码（`FedFailureCode` / `invalid-params` / `payload-too-large` / `checksum-mismatch` / `timeout` / `cancelled` / `runtime-error`），**绝不回显宿主绝对路径**。
 
+### 1.2 跨主机配置设计原则（2026-12-20 用户定，宪法级）
+
+用户原话：「能默认的必须默认 ，需要一致的必须一致 ，不一致的必须不一致 、但要有唯一性， 要考虑人类 阅读理解」。
+
+- **能默认的必须默认**：端口、传输模式、会合方式、名单等一律有默认值或留空语义；重复字段（如 `name` 与 `peerId`）只留一个并给默认，不要求填两个。
+- **需要一致的必须一致**：互相通信的两端，共享密钥、传输模式、会合方式、房间码/网络、Git 平台与仓库必须对齐。
+- **不一致的必须不一致、但要有唯一性**：`peerId` 每台主机唯一；同机多实例端口各自不同。
+- **要考虑人类阅读理解**：面板顶部写整段联机规则，每个字段说明前带【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标记，不让人靠猜；文档（TECHNICAL 中英 / DETAIL 中英）同口径。
+
+新配置字段设计一律先按此分类，违反此条等于「让用户靠猜配置」。
+
 ---
 
 ## 2. 命令（本地唯一可信口径）
@@ -140,7 +151,7 @@ test/*.mjs               ← e2e（17 套）
 - `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`；机器向内容写进 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`，别堆回 README（README 只留快速上手）。
 - `会话级槽位新会话丢 entry` — 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位，新会话声明重建时 entry 丢失；用 root scope 的 `plugins.tab` 之类。回归见 `test/entry-slot.mjs`。
 - `端口 0 与空白名单 = 节点全灭` — `listenPort: 0` 让 `ready=!!listenPort` 为 false，daemon 不启动且 health 等路由 404；`allowedPeers: []` 是显式拒绝所有。端口留空/0 取默认 43010，空名单改为放行，另加黑名单优先拒绝。回归见 `test/peer-policy.mjs`。
-- `联机规则要写给人看` — 跨主机配置里「必须一致」与「必须不同」混在一起，用户靠猜连不上。面板顶部直接写规则（每台唯一 / 两端一致 / 本机设置 / 本机凭据），每个字段说明前带同样标记；名称默认取 peerId 不再填第二个名字。
+- `联机规则要写给人看` — 见 §1.2 宪法级原则：跨主机配置里「必须一致」与「必须不同」混在一起，用户靠猜连不上。面板顶部直接写规则（每台唯一 / 两端一致 / 本机设置 / 本机凭据），每个字段说明前带同样标记；名称默认取 peerId 不再填第二个名字。
 - `Release 资产 302 不跟跳` — Gitee release 下载链接会 302 到 `attach_files`，必须显式 `redirect:'follow'`（裸 curl 不跟跳）；且三站速度差异极大（本机实测 AtomGit 0.43s / Gitee 3.78s / GitHub 60s 超时），下载二进制不能只挂一个源。三源竞速 + sha256 交叉校验，回归见 `test/iroh-download.mjs`。
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
