@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased（0.0.19 后源码审查全修，待发版）
+
+- **源码审查隐患全修（2026-12-22 用户「全修」）**：本地深度审查 + win10 从 Windows 角度确认，修复 22 项。严重：①**S1** `/federation/file/send` 的 `path` 限制在工作区 cwd / 配置 cwd / 接收目录内，堵住读私钥等任意本地文件外传；②**S2** `isHighRisk` 兼容版本化能力位（`file-v1`→`file`），新增可选 `fileAuthRequired` 开关让 file-offer 走高危门禁（默认关保持兼容）；③**S3** 会合服务 rooms 加容量上限（512 房 / 256 peer）+ announce 前 pruneAll，堵住 OOM。
+- **中等**：M1 iroh 二进制下载 sha 至少两源一致才接受；M2/W1 Windows rename 前先 unlink 旧目标；M4 配 sharedSecret 时严格模式拒绝明文帧；M5 模型回退 `select()` 改 await（防动作在切模型完成前投出）；M6 工具探测加 60s TTL 缓存（防热路径 spawnSync 阻塞）；M7 恢复会话只取最后一条 assistant 正文（防历史污染回执）；M8 via 链改全链去重 + 64 跳硬上限拒绝，不再截断丢链首（防超长回环漏检）；M9 统一 `import { randomUUID } from 'node:crypto'`，去除全局 crypto 依赖。
+- **轻微**：删 daemon 死代码、幂等 JSONL 原子写、rendezvous 入口判断改 `pathToFileURL`（W3）、abort 监听器移除、iroh primer socket 泄漏、manifest 串行写锁、下载临时名加随机UUID、`/federation/model` 字符白名单、allowedPeers 数组兜底；M3/W2 `safeFileName` 拒绝 Windows 保留设备名（含带扩展名）。
+- **验证**：新增 `test/audit-fixes.mjs`（9 类修复可证伪），更新 `test/loop-guard.mjs` 兼容 randomUUID 写法。`npm run check` 全绿（node --check + 全量 38 套 e2e + npm pack --dry-run）。issue 本地留档 `调查报告/issue-本地留档-源码审查全修-20261222.md`。**未发版**。
+
 ## 0.0.19 (2026-12-22)
 
 - **彻底堵住派活绕过路径（用户 2026-12-21 引用「已知未覆盖」说「继续」）**：0.0.18 的 `fed-` 守卫只管本机 agent 的 `federation_dispatch` 工具，REST `/federation/invoke`、CLI 以及被派活方派生的子 agent 仍能转派，A→B→C→A 多节点回环在 daemon 层无人能拦。两层加固：①**跨节点 via 链**：`invoke` 帧加 `via?: string[]`（wire 只增不撤），派活 daemon 把本机 peerId 记为链首，入站发现链含本机 `identity.id` 立即回 `invoke-done` 固定码 `loop-detected` + 落审计 `invoke-loop-detected`，不建 agent 不执行；否则追加本机 id（上限 16 跳）经 executor 挂到 `agent.federationVia` 供工具续传。②**子 agent 谱系守卫**：内核 `childSessionMeta()` 只挑五字段白名单、不继承插件自定义 meta，改订阅内核 `subagent/start` 事件（`id`→`parentSessionId`）维护有界谱系图，工具守卫调纯函数 `isFederationDescendant(sessionId, header, parents)`（`host/loop-guard.js`）上溯至多 16 跳，命中 `fed-` 即拒；事件未到时用 `header.origin === 'subagent' && /^fed-/i.test(header.parentSession)` 兜底，sid 缺失 fail-closed。判定抽成纯函数便于单测多代链。

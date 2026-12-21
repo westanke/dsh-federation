@@ -19,7 +19,7 @@
  * dir 非空 = JSONL 落盘到 <dir>/idempotency.jsonl。
  * 所有对外方法对非法 key 一律返回 null/false，不抛错。
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const FILE = 'idempotency.jsonl'
@@ -187,7 +187,10 @@ export class IdempotencyStore {
       for (const rec of this.records.values()) {
         if (rec.state === 'settled') lines.push(JSON.stringify(rec))
       }
-      writeFileSync(this.file, lines.length ? `${lines.join('\n')}\n` : '', 'utf8')
+      // 原子写（L2）：先写同目录临时文件再 rename，避免进程在截断与写入间崩溃清空 JSONL。
+      const tmp = `${this.file}.${process.pid}.tmp`
+      writeFileSync(tmp, lines.length ? `${lines.join('\n')}\n` : '', 'utf8')
+      renameSync(tmp, this.file)
     } catch (err) {
       this.logger(`[idempotency] 落盘失败: ${err.message}`)
     }

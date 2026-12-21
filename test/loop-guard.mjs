@@ -16,8 +16,9 @@ const exec = readFileSync(join(root, 'host/executor.js'), 'utf8')
 const index = readFileSync(join(root, 'index.js'), 'utf8')
 
 // 1. executor 静态契约
-assert.ok(exec.includes("resumeSessionId || `fed-${crypto.randomUUID()}`"), '新建会话应带 fed- 前缀，续接原样保留')
-assert.ok(exec.includes('fed-${crypto.randomUUID()}'), '新派活会话应打 fed- 前缀')
+// M9：randomUUID 改为从 node:crypto import，测试兼容两种写法。
+assert.ok(/resumeSessionId \|\| `fed-\$\{(?:crypto\.)?randomUUID\(\)\}`/.test(exec), '新建会话应带 fed- 前缀，续接原样保留')
+assert.ok(/fed-\$\{(?:crypto\.)?randomUUID\(\)\}/.test(exec), '新派活会话应打 fed- 前缀')
 assert.ok(exec.includes('严禁调用 federation_dispatch'), '任务正文应注入禁止再派活约束')
 assert.ok(exec.includes('FED_GUARD'), '应有 FED_GUARD 约束块')
 

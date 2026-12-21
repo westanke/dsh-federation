@@ -149,12 +149,20 @@ export class IrohTunnel {
         // 等 dial 日志出现「建连完成」：上游 iroh 连接就绪，后续流复用它。
         const readyDeadline = Date.now() + this.timeoutMs
         while (Date.now() < readyDeadline && !this.output.includes('建连完成')) {
-          if (!this.child) throw new Error(`iroh dial 提前退出：${this.output.slice(-300)}`)
+          if (!this.child) {
+            // L6：子进程提前退出时先销毁刚建的 primer，再抛错，避免连接泄漏。
+            this.primer?.destroy()
+            this.primer = undefined
+            throw new Error(`iroh dial 提前退出：${this.output.slice(-300)}`)
+          }
           await new Promise(resolve => setTimeout(resolve, 100))
         }
         if (!this.output.includes('建连完成')) this.log('未观察到「建连完成」日志，仍继续')
         return
       } catch {
+        // 连接失败/超时路径：primer 可能已建立，统一销毁避免悬挂（L6）。
+        this.primer?.destroy()
+        this.primer = undefined
         await new Promise(resolve => setTimeout(resolve, 200))
       }
     }

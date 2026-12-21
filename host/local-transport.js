@@ -101,7 +101,8 @@ export class LocalTcpTransport {
         const line = buffer.slice(0, newline).trim()
         buffer = buffer.slice(newline + 1)
         if (line.length === 0) continue
-        const plain = this.cryptoKey ? decryptLine(line, this.cryptoKey) : line
+        // 配了 sharedSecret 就走严格模式：拒绝明文帧，防止绕过加密（M4）。
+        const plain = this.cryptoKey ? decryptLine(line, this.cryptoKey, true) : line
         if (plain === null) {
           this.audit?.record('cipher-reject', { reason: 'auth-failed' })
           continue // 密文认证失败：静默丢弃
@@ -142,7 +143,8 @@ export class LocalTcpTransport {
       return undefined
     }
     // 白名单留空 = 接收所有 peer（issue IL4IK4）；非空才按名单拒绝。
-    if (this.options.allowedPeers.length && !this.options.allowedPeers.includes(claimed)) {
+    const allowList = Array.isArray(this.options.allowedPeers) ? this.options.allowedPeers : []
+    if (allowList.length && !allowList.includes(claimed)) {
       this.audit?.record('hello-unlisted', { peer: claimed, reason: 'peer-not-in-whitelist' })
       this.log(`rejected hello from unlisted peer ${claimed}`)
       socket.destroy()

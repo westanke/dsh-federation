@@ -12,7 +12,7 @@
  *   - 落盘默认工作区 var/iroh/（不用 /tmp），Unix chmod 0o755；
  *   - 失败只回固定码，绝不把宿主绝对路径或上游错误文本透给面板。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, writeFile, unlink, chmod, rename } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -96,7 +96,7 @@ async function resolveExpectedHash(info, fetchImpl, timeoutMs, signal) {
     } catch { return '' }
   }))
   const valid = hashes.filter(Boolean)
-  if (!valid.length) return null
+  if (valid.length < 2) return null // 至少 2 源一致才接受，防单源投毒（M1）
   const expected = valid[0]
   return valid.every(h => h === expected) ? expected : null
 }
@@ -146,11 +146,14 @@ export async function downloadIrohBinary({
   if (!winner) return fail('download-failed')
 
   const target = path.join(dir, info.asset)
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
+  const tmp = `${target}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp` // 同毫秒并发不碰撞（L8）
   try {
     await mkdir(dir, { recursive: true })
     await writeFile(tmp, winner.buf, { mode: 0o755 })
     if (process.platform !== 'win32') await chmod(tmp, 0o755)
+    // Windows 上 rename 到已存在的目标会抛 EPERM/EEXIST；先移除旧文件（M2/W1）。
+    // 若旧目标正被 iroh-serve 占用，unlink 也失败 → 落入 catch 回固定码，不静默成功。
+    await unlink(target).catch(() => {})
     await rename(tmp, target)
     return {
       ok: true, path: target, asset: info.asset, sha256: expected,

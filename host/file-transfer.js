@@ -38,9 +38,14 @@ const CODE = {
   RUNTIME: 'runtime-error',
 }
 
+/** Windows 保留设备名（M3/W2）：含任意扩展名形式（CON.txt / AUX.log）都不能落盘。 */
+const WINDOWS_RESERVED_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i
+
 /**
  * 安全文件名：只留 basename，拒绝 `..`、路径分隔符、控制字符，长度 1–200。
  * 允许中文（用户文件名常见），但不允许任何可能穿越目录的写法。
+ * 同时拒绝 Windows 保留设备名——与平台无关统一拒绝，避免同一文件名在 Windows 上写失败、
+ * 在 POSIX 上却是普通文件的不一致行为。
  */
 export function safeFileName(value) {
   if (typeof value !== 'string') return ''
@@ -53,6 +58,7 @@ export function safeFileName(value) {
   if (name.length > 200) return ''
   if (/[\x00-\x1f/\\:*?"<>|]/.test(name)) return ''
   if (name.includes('..')) return ''
+  if (WINDOWS_RESERVED_RE.test(name)) return ''
   return name
 }
 
@@ -90,6 +96,8 @@ export class FileTransferService {
     this.incoming = new Map()
     /** 已完成/失败的出站 transferId 去重（防迟到 file-done 重复结算）。 */
     this.seenOutgoing = new Set()
+    /** manifest 串行写锁（L7）：并发 finalize 时排队，避免读-改-写丢记录。 */
+    this._manifestChain = Promise.resolve()
     this.manifestPath = this.dir ? path.join(this.dir, 'manifest.json') : ''
   }
 
@@ -295,15 +303,20 @@ export class FileTransferService {
   }
 
   async _appendManifest(entry) {
-    let records = []
-    try {
-      const raw = await readFile(this.manifestPath, 'utf8')
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) records = parsed
-    } catch { /* 首次写入或 manifest 损坏：从空表开始 */ }
-    records.unshift(entry)
-    if (records.length > FILE_MANIFEST_MAX) records.length = FILE_MANIFEST_MAX
-    await writeFile(this.manifestPath, JSON.stringify(records, null, 2))
+    // 串行化整段读-改-写，多个 finalize 并发时不互相覆盖（L7）。
+    const task = this._manifestChain.then(async () => {
+      let records = []
+      try {
+        const raw = await readFile(this.manifestPath, 'utf8')
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) records = parsed
+      } catch { /* 首次写入或 manifest 损坏：从空表开始 */ }
+      records.unshift(entry)
+      if (records.length > FILE_MANIFEST_MAX) records.length = FILE_MANIFEST_MAX
+      await writeFile(this.manifestPath, JSON.stringify(records, null, 2))
+    })
+    this._manifestChain = task.catch(() => {})
+    return task
   }
 
   /** 列出收到的文件（来源/大小/校验值来自 manifest，文件被手动删掉则跳过）。 */

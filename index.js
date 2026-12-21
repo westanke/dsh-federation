@@ -31,6 +31,7 @@ import {
   downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
 } from './host/iroh-download.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 // 回执绝对时间（2026-12-21 用户定）：ISO 8601 + 本地可读，派活结果不再只给耗时秒数。
@@ -117,6 +118,8 @@ const EDITABLE_CONFIG = {
       && (x.highRiskGranted === undefined || typeof x.highRiskGranted === 'boolean')),
   // 待审批超时（ms）：0..600000，0 由 daemon 取默认 30000。
   approvalTimeoutMs: v => Number.isInteger(v) && v >= 0 && v <= 600000,
+  // 文件传输高危门禁（S2）：开启后 file-offer 必须过 decide()，默认关闭保持兼容。
+  fileAuthRequired: v => typeof v === 'boolean',
   // 幂等键持久化目录：留空=纯内存；非空=JSONL 落盘（相对工作区）。
   idempotencyDir: v => typeof v === 'string' && v.length <= 512,
   // 派活会话工作目录：绝对路径（以 / 或盘符开头），留空=跟随宿主默认工作目录。
@@ -550,6 +553,7 @@ export function apply(ctx, config = {}) {
     ...(config.idempotencyTtlMs ? { idempotencyTtlMs: Number(config.idempotencyTtlMs) } : {}),
     permissionMode: normalizeMode(config.permissionMode ?? config.mode),
     peerPermissions: EDITABLE_CONFIG.peerPermissions(config.peerPermissions) ? config.peerPermissions : {},
+    fileAuthRequired: config.fileAuthRequired === true,
     approvalTimeoutMs: EDITABLE_CONFIG.approvalTimeoutMs(config.approvalTimeoutMs)
       ? config.approvalTimeoutMs : 30000,
   })
@@ -599,7 +603,7 @@ export function apply(ctx, config = {}) {
   // 派活：收集 chunk 供一次性 REST 返回；emit 回调把 chunk 实时推给 SSE 流。
   // 无论走哪条路径，都把这次派活记入历史（成功/失败/取消/耗时）。
   const invoke = async (target, capability, params, emit, callIdOverride, viaOverride) => {
-    const callId = callIdOverride || `web-${crypto.randomUUID()}`
+    const callId = callIdOverride || `web-${randomUUID()}`
     // 跨节点环检测链（0.0.19）：默认把本机记为发起节点；工具层可传 agent.federationVia
     // 续接已有链。目标 daemon 发现链中含自己即拒绝，堵住任意入口的二次转派回环。
     const via = Array.isArray(viaOverride) && viaOverride.length
@@ -792,7 +796,7 @@ export function apply(ctx, config = {}) {
           // 续接 executor 挂在 agent 上的链：任何二次转派都带完整 via，目标 daemon 能识别回环。
           const inheritedVia = Array.isArray(exec?.agent?.federationVia)
             ? exec.agent.federationVia : undefined
-          const res = await invoke(target, 'agent', params, undefined, `tool-${crypto.randomUUID()}`, inheritedVia)
+          const res = await invoke(target, 'agent', params, undefined, `tool-${randomUUID()}`, inheritedVia)
           if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
           const timeFields = {
             startedAt: res.startedAt, startedAtText: res.startedAtText,
@@ -1064,7 +1068,7 @@ export function apply(ctx, config = {}) {
         })
         const send = event => { res.write(`data: ${JSON.stringify(event)}\n\n`) }
         try {
-          const callId = `web-${crypto.randomUUID()}`
+          const callId = `web-${randomUUID()}`
           send({ kind: 'start', target, callId })
           const result = await invoke(target, capability, body.params, event => {
             if (event?.kind === 'chunk') send({ kind: 'chunk', text: event.text })
@@ -1198,7 +1202,9 @@ export function apply(ctx, config = {}) {
             const body = await readBody(req)
             for (const key of ['provider', 'model', 'reasoningEffort']) {
               if (typeof body[key] === 'string') {
-                runtimeModel[key] = body[key].trim().slice(0, 64)
+                // 只接受模型标识安全字符（L9）：拒绝换行/控制串，防止注入下游 agent API。
+                const val = body[key].trim().slice(0, 64)
+                if (val && /^[A-Za-z0-9._:\/-]+$/.test(val)) runtimeModel[key] = val
               }
             }
           } catch { json(res, 400, { ok: false, code: 'invalid-params' }); return }
@@ -1215,6 +1221,14 @@ export function apply(ctx, config = {}) {
     })
 
     // 跨主机文件传输：本机路径（或 base64 小内容）→ 对端；另给接收目录的读/删/取消。
+    // S1：path 只能落在允许根内（工作区 cwd / 配置的 cwd / 接收目录），堵住任意本地文件外传。
+    const fileSendRoots = [
+      configuredCwd, hostDefaultCwd, fileTransfer.dir,
+    ].filter(r => typeof r === 'string' && r).map(r => path.resolve(r))
+    const isFileSendAllowed = p => fileSendRoots.some(root => {
+      const rel = path.relative(root, p)
+      return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+    })
     const offFileSend = ctx.webServer.register({
       kind: 'exact', path: '/federation/file/send',
       handler: async (req, res) => {
@@ -1225,6 +1239,7 @@ export function apply(ctx, config = {}) {
           let content
           if (typeof body.path === 'string' && body.path.trim()) {
             const p = path.resolve(body.path)
+            if (!isFileSendAllowed(p)) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
             content = await fsReadFile(p)
             if (!name) name = path.basename(p)
           } else if (typeof body.content === 'string') {

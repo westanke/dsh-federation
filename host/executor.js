@@ -41,6 +41,7 @@
  * 安全：失败只回固定码（FedFailureCode），绝不把内核错误文本（可能含宿主绝对路径）
  * 透给对端；sessionId 只接受安全字符集，上下文条数/字符有硬上限。
  */
+import { randomUUID } from 'node:crypto'
 
 const CAPABILITY = 'agent'
 
@@ -123,10 +124,15 @@ export function buildContextText(context) {
   return parts.join('\n\n')
 }
 
-/** 从 session 事件里提取最后一条 assistant 正文。 */
+/**
+ * 从 session 事件里提取本轮 assistant 正文。
+ * 只取最后一条有正文的 assistant/message（M7）：续接会话时 ownEvents() 含此前轮次，
+ * 全量拼接会把历史正文当成本轮结果，回执污染且 token 成倍放大。
+ */
 function extractAssistantText(events) {
-  let text = ''
-  for (const rec of events ?? []) {
+  const list = events ?? []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const rec = list[i]
     // 内核 SessionEvent：type 在事件顶层（rec.type），正文在 rec.data.message。
     // 旧 stub/部分实现把 type 放在 rec.data.type，两种都兼容以免漏提取。
     const eventType = rec?.type ?? rec?.data?.type
@@ -134,11 +140,13 @@ function extractAssistantText(events) {
     const data = rec?.data
     const content = data.message?.content
     if (!Array.isArray(content)) continue
+    let text = ''
     for (const part of content) {
       if (part?.type === 'text' && typeof part.text === 'string') text += part.text
     }
+    if (text) return text // 从后往前第一条有正文的即本轮结果
   }
-  return text
+  return ''
 }
 
 /**
@@ -243,7 +251,8 @@ export function createAgentExecutor(ctx, options = {}) {
       const prior = state.agent
       if (typeof state.agent.model?.select === 'function') {
         try {
-          state.agent.model.select(modelSelection)
+          // select 可能是异步的：必须 await，否则 followup 在切模型完成前投出，本轮回退仍跑旧模型（M5）。
+          await state.agent.model.select(modelSelection)
           state.switches.push({ ...modelSelection })
         } catch {
           // select 失败（老内核/投影不可用）→ 先 disarm 旧 agent 的 goal，再同一 sessionId 重建。
@@ -274,7 +283,7 @@ export function createAgentExecutor(ctx, options = {}) {
     const agent = state.agent
     try {
       const userMessage = {
-        id: crypto.randomUUID(),
+        id: randomUUID(),
         role: 'user',
         source: { kind: 'user' },
         content: [{ type: 'text', text: messageText }],
@@ -288,6 +297,7 @@ export function createAgentExecutor(ctx, options = {}) {
         } catch { /* 尽力而为 */ }
       }
       let timeoutTimer
+      let abortHandler
       try {
         await Promise.race([
           agent.whenIdle(),
@@ -296,7 +306,8 @@ export function createAgentExecutor(ctx, options = {}) {
           }),
           signal ? new Promise((_, reject) => {
             if (signal.aborted) return reject(new Error('agent-cancelled'))
-            signal.addEventListener('abort', () => reject(new Error('agent-cancelled')), { once: true })
+            abortHandler = () => reject(new Error('agent-cancelled'))
+            signal.addEventListener('abort', abortHandler, { once: true })
           }) : new Promise(() => {}),
         ]).catch(err => {
           abortIfNeeded()
@@ -304,6 +315,8 @@ export function createAgentExecutor(ctx, options = {}) {
         })
       } finally {
         if (timeoutTimer) clearTimeout(timeoutTimer)
+        // 当 whenIdle/timeout 先完成时移除 abort 监听，避免长生命周期 signal 累积泄漏（L5）。
+        if (signal && abortHandler) signal.removeEventListener('abort', abortHandler)
       }
 
       const events = typeof agent.session?.ownEvents === 'function' ? agent.session.ownEvents() : []
@@ -390,7 +403,7 @@ export function createAgentExecutor(ctx, options = {}) {
       const contextText = buildContextText(params.context)
       // 整个回退循环固定一个 sessionId：无论切几次模型都在同一会话，绝不 new 一个新会话执行。
       const state = {
-        sessionId: resumeSessionId || `fed-${crypto.randomUUID()}`,
+        sessionId: resumeSessionId || `fed-${randomUUID()}`,
         agent: null,
         switches: [],
         degradedSelect: false,

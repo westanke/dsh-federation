@@ -28,11 +28,16 @@ export function normalizeMode(value) {
 
 /**
  * 能力是否高危：必须是字符串且精确命中 HIGH_RISK_CAPABILITIES。
+ * 兼容版本化能力位（file-v1 → file）：取 `-vN` 前的基名再比较，避免 `file-v1`
+ * 因字符串不等于 'file' 而绕过门禁（S2）。
  * @param {*} capability
  * @returns {boolean}
  */
 export function isHighRisk(capability) {
-  return typeof capability === 'string' && HIGH_RISK_CAPABILITIES.includes(capability)
+  if (typeof capability !== 'string') return false
+  // 兼容裸名与 `base-vN` 两种写法；只剥一次末尾的版本后缀。
+  const base = capability.replace(/-v\d+$/, '')
+  return HIGH_RISK_CAPABILITIES.includes(base)
 }
 
 /**

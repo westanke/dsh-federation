@@ -22,9 +22,15 @@ export function encryptLine(plain, key) {
   return `${PREFIX}${iv.toString('base64')}.${tag.toString('base64')}.${ct.toString('base64')}`
 }
 
-/** 解密一行；明文原样返回；密文校验失败返回 null。 */
-export function decryptLine(line, key) {
-  if (!line.startsWith(PREFIX)) return line // 明文兼容
+/**
+ * 解密一行；明文默认原样返回；密文校验失败返回 null。
+ * @param {string} line 单行线协议
+ * @param {Buffer} key 派生密钥
+ * @param {boolean} [strict=false] 严格模式：无 FED1. 前缀的明文帧一律拒绝（返回 null），
+ *   用于配置了 sharedSecret 的端点，防止攻击者用明文绕过加密（M4）。
+ */
+export function decryptLine(line, key, strict = false) {
+  if (!line.startsWith(PREFIX)) return strict ? null : line // 明文兼容 / 严格拒绝
   const parts = line.slice(PREFIX.length).split('.')
   if (parts.length !== 3) return null
   try {

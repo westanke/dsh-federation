@@ -20,8 +20,13 @@
  *       不要把 token / ticket 写进公开文本。TTL 过期自动清理，serve 端心跳续约。
  */
 import http from 'node:http'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const MAX_BODY = 16 * 1024
+/** 容量上限（S3）：防开放模式下递增 network / 随机 peerId 把 rooms 撑到 OOM。 */
+const MAX_ROOMS = 512
+const MAX_PEERS_PER_ROOM = 256
 
 function sendJson(res, code, body) {
   const text = JSON.stringify(body)
@@ -76,6 +81,24 @@ export function createRendezvousServer({ host = '0.0.0.0', port = 44000, network
     return r
   }
 
+  /** 全局回收：announce 时调用，先按 TTL 清理所有过期记录，再对超限房间做 LRU 淘汰。 */
+  function pruneAll() {
+    const now = Date.now()
+    for (const [name, r] of rooms) {
+      for (const [id, rec] of r) if (now - rec.updatedAt > ttlMs) r.delete(id)
+      if (r.size === 0) rooms.delete(name)
+    }
+    // rooms 数超限：淘汰最久未更新的房间（按各房间最近 updatedAt 排序）。
+    if (rooms.size > MAX_ROOMS) {
+      const ranked = [...rooms.entries()].map(([name, r]) => {
+        let newest = 0
+        for (const rec of r.values()) if (rec.updatedAt > newest) newest = rec.updatedAt
+        return { name, newest }
+      }).sort((a, b) => a.newest - b.newest)
+      for (const item of ranked.slice(0, rooms.size - MAX_ROOMS)) rooms.delete(item.name)
+    }
+  }
+
   function prune(name, r) {
     const now = Date.now()
     for (const [id, rec] of r) if (now - rec.updatedAt > ttlMs) r.delete(id)
@@ -98,7 +121,13 @@ export function createRendezvousServer({ host = '0.0.0.0', port = 44000, network
           if (!authorized(body.network, body.token) || !NONEMPTY(body.peerId) || !NONEMPTY(body.ticket)) {
             sendJson(res, 403, { ok: false, code: 'forbidden' }); return
           }
+          pruneAll() // 写入前先回收，堵住无界增长（S3）
           const r = room(body.network)
+          // 单房间条目超限：淘汰最旧的 peer（按 updatedAt 插入顺序，Map 保序）。
+          if (!r.has(body.peerId) && r.size >= MAX_PEERS_PER_ROOM) {
+            const oldest = r.keys().next().value
+            if (oldest !== undefined) r.delete(oldest)
+          }
           r.set(body.peerId, {
             name: typeof body.name === 'string' ? body.name : body.peerId,
             ticket: body.ticket.trim(),
@@ -178,7 +207,9 @@ export function createRendezvousServer({ host = '0.0.0.0', port = 44000, network
 }
 
 // 独立运行入口
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+// W3：Windows 上 argv[1] 是 C:\...，与 file:///C:/... 永不相等；用 pathToFileURL 规范化比较。
+if (process.argv[1] && typeof process.argv[1] === 'string'
+  && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const argv = process.argv.slice(2)
   const arg = name => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined }
   let networks = {}

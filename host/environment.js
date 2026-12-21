@@ -12,6 +12,10 @@ import { spawnSync } from 'node:child_process'
 /** 默认探测的工具能力白名单：移动端调试（adb/hdc）+ 常用开发工具。 */
 export const DEFAULT_TOOLS = ['adb', 'hdc', 'git', 'node', 'npm', 'pnpm', 'python3', 'curl', 'aria2c']
 
+/** 工具探测结果缓存（M6）：默认 60s TTL，避免每次 /federation/peers 与 5s 轮询都 spawnSync。 */
+const TOOL_CACHE_TTL_MS = 60 * 1000
+const toolCache = new Map() // key -> { at, names }
+
 /**
  * 探测本机可用的工具能力（存在即记名字，不记路径）。
  * @param {string[]} names 工具名列表
@@ -19,6 +23,13 @@ export const DEFAULT_TOOLS = ['adb', 'hdc', 'git', 'node', 'npm', 'pnpm', 'pytho
  * @returns {string[]} 命中的工具名
  */
 export function detectTools(names = DEFAULT_TOOLS, options = {}) {
+  // 只有在用真实 which（未注入替身）时才走缓存，注入场景保持纯函数语义便于测试。
+  const hasInjectedWhich = typeof options?.which === 'string'
+  const key = hasInjectedWhich ? '' : Array.isArray(names) ? names.join('\u0000') : ''
+  if (key) {
+    const hit = toolCache.get(key)
+    if (hit && Date.now() - hit.at < TOOL_CACHE_TTL_MS) return hit.names.slice()
+  }
   const which = options.which ?? (process.platform === 'win32' ? 'where' : 'which')
   const found = []
   for (const name of names) {
@@ -27,6 +38,7 @@ export function detectTools(names = DEFAULT_TOOLS, options = {}) {
       if (r.status === 0) found.push(String(name))
     } catch { /* 工具不存在或探测失败：跳过，不记路径 */ }
   }
+  if (key) toolCache.set(key, { at: Date.now(), names: found.slice() })
   return found
 }
 

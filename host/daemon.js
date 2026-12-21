@@ -34,6 +34,12 @@ import { IdempotencyStore } from './idempotency.js'
 import { capabilitySupported, ADVERTISED_CAPABILITIES } from './capabilities.js'
 import { decide, applyApproval, normalizeMode } from './permission.js'
 
+/**
+ * via 链最大跳数（M8）：旧版用 slice(0,16)/slice(-16) 截断，链首 origin 会被挤出，
+ * 导致「A→B→…→第17节点→A」的回环漏检。这里保留全链去重语义，超长直接拒绝而非截断。
+ */
+const MAX_VIA_HOPS = 64
+
 /** @typedef {import('./types.js').FedInvokeRequest} FedInvokeRequest */
 /** @typedef {import('./types.js').FedInvokeEvent} FedInvokeEvent */
 /** @typedef {import('./types.js').FedInvokeResult} FedInvokeResult */
@@ -60,6 +66,7 @@ import { decide, applyApproval, normalizeMode } from './permission.js'
  * @property {InvokeExecutor} [executor] 收到对端派活时的执行器；缺省 echoExecutor（回显，不接真实 agent）。
  * @property {(peerId: string) => boolean} [isPeerAllowed] 派活是否允许发给该 target（缺省放行；收紧时注入）。
  * @property {import('./file-transfer.js').FileTransferService} [fileTransfer] 文件传输服务；file-* 帧转交它处理。
+ * @property {boolean} [fileAuthRequired] file-offer 是否走高危权限门禁（S2）；缺省 false 保持兼容。
  */
 
 /** 在途入站派活：callId → AbortController（收到 invoke-cancel 时中止）。 */
@@ -128,11 +135,7 @@ export class FederationDaemon {
     this.audit = options.audit
     /** 跨主机文件传输：file-* 帧由它消费，daemon 不碰字节细节。 */
     this.fileTransfer = options.fileTransfer
-    /** 已执行过的入站 callId（去重，防重放）：Map<callId, timestamp>，有界避免无界增长。 */
-    this.seenInbound = new Map()
-    this.seenInboundMax = Number(options.seenInboundMax) || 4096
-    this.seenInboundTtlMs = Number(options.seenInboundTtlMs) || 10 * 60 * 1000
-    /** 幂等键存储：dir 留空走纯内存（承接旧 seenInbound 语义），配置即持久化、失败也落表。 */
+    /** 幂等键存储：dir 留空走纯内存，配置即持久化、失败也落表（旧 seenInbound 已并入此处）。 */
     this.idem = new IdempotencyStore({
       dir: options.idempotencyDir || '',
       maxLines: Number(options.idempotencyMaxLines) || Number(options.seenInboundMax) || 1000,
@@ -146,6 +149,8 @@ export class FederationDaemon {
     this.peerPermissions = (options.peerPermissions && typeof options.peerPermissions === 'object')
       ? options.peerPermissions : {}
     this.approvalTimeoutMs = Number(options.approvalTimeoutMs) || 30000
+    /** 文件传输高危门禁开关（S2）：开启后 file-offer 必须过 decide()。 */
+    this.fileAuthRequired = options.fileAuthRequired === true
     /** 房间消息订阅者（桥把消息推给手机客户端）。 */
     this.roomListeners = new Set()
     this.roomSequence = 0
@@ -242,7 +247,7 @@ export class FederationDaemon {
 
   /** FederationRuntime.invoke()：派活给 target，收流式事件与结束结果。 */
   async invoke(request, emit) {
-    const callId = request.callId || `daemon-${crypto.randomUUID()}`
+    const callId = request.callId || `daemon-${randomUUID()}`
     if (!this.isPeerAllowed(request.target)) {
       this.audit?.record('invoke-denied-peer', { peer: request.target, callId })
       return { ok: false, code: 'capability-forbidden' }
@@ -296,7 +301,7 @@ export class FederationDaemon {
       callId, capability: request.capability,
       ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
       ...(Array.isArray(request.via) ? {
-        via: request.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 16),
+        via: request.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, MAX_VIA_HOPS),
       } : {}),
       ...(request.params === undefined ? {} : { params: request.params }),
     }
@@ -475,6 +480,25 @@ export class FederationDaemon {
     this.peerLastSeen.set(from, Date.now())
     // 文件传输帧转交 FileTransferService（它只认 file-*，其它帧返回 false）。
     if (typeof framed.t === 'string' && framed.t.startsWith('file-')) {
+      // 高危权限门禁（S2）：file-offer 是传输起点，开启 fileAuthRequired 后必须过 decide()。
+      // 开启时 default 模式无审批通道 → 超时默认拒绝；bypass/auto/full-access/peer 授权放行。
+      if (this.fileAuthRequired && framed.t === 'file-offer') {
+        const peerHighRisk = this.peerPermissions[from]?.highRiskGranted === true
+        const decision = decide({
+          mode: this.permissionMode, capability: 'file',
+          peerGranted: peerHighRisk, approvalTimeoutMs: this.approvalTimeoutMs, now: Date.now(),
+        })
+        if (!decision.allowed) {
+          this.audit?.record('file-transfer-denied-permission', {
+            peer: from, transferId: framed.transferId, reason: decision.reason,
+          })
+          void this.transport.send(from, {
+            v: 1, t: 'file-done', from: this.identity.id, target: from,
+            transferId: framed.transferId, ok: false, code: 'capability-forbidden',
+          }).catch(() => {})
+          return
+        }
+      }
       this.fileTransfer?.onEnvelope(from, framed)
       return
     }
@@ -598,8 +622,15 @@ export class FederationDaemon {
     // 跨节点环检测（0.0.19）：via 是「已处理过该任务链的节点 peerId」序列。链中含本机
     // 说明任务在 A→B→…→A 绕回起点，直接拒绝，不给 agent 任何续跑机会。旧版对端不带
     // via → 空数组放行，保持向后兼容；nextVia 交给 executor 挂到 agent 供工具层续传。
-    const via = Array.isArray(request.via)
-      ? request.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 16) : []
+    // M8：先去重再判环，且超长链直接拒绝而不是截断丢掉链首（否则第 17 跳起 origin 被挤掉漏检）。
+    const rawVia = Array.isArray(request.via)
+      ? request.via.filter(v => typeof v === 'string' && v && v.length <= 128) : []
+    if (rawVia.length > MAX_VIA_HOPS) {
+      this.audit?.record('invoke-loop-detected', { peer: from, callId: request.callId, reason: 'via-too-long' })
+      done(false, { code: 'loop-detected' })
+      return
+    }
+    const via = [...new Set(rawVia)] // 保序去重，避免重复节点虚增链长
     if (via.includes(this.identity.id)) {
       this.audit?.record('invoke-loop-detected', {
         peer: from, callId: request.callId, via: via.join('>'),
@@ -607,7 +638,7 @@ export class FederationDaemon {
       done(false, { code: 'loop-detected' })
       return
     }
-    const nextVia = [...via, this.identity.id].slice(-16)
+    const nextVia = [...via, this.identity.id]
 
     // 幂等键：合法化后先查结算记录，命中直接重放上次结果（含失败），不再执行。
     const key = String(request.idempotencyKey || request.callId || '')
