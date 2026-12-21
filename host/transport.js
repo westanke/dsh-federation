@@ -31,7 +31,7 @@
  * @typedef {(
  *   { v: number; t: 'hello'; from: string; name: string; capabilities: string[]; env?: Record<string,string> } |
  *   { v: number; t: 'room'; from: string; roomId: string; text: string; target?: string; sequence: number; time: number } |
- *   { v: number; t: 'invoke'; from: string; callId: string; capability: string; idempotencyKey?: string; params?: Record<string, unknown> } |
+ *   { v: number; t: 'invoke'; from: string; callId: string; capability: string; idempotencyKey?: string; via?: string[]; params?: Record<string, unknown> } |
  *   { v: number; t: 'invoke-event'; from: string; callId: string; event: FedInvokeEvent } |
  *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown; startedAt?: string; startedAtText?: string; endedAt?: string; endedAtText?: string; durationMs?: number; transportFallback?: {from: string; to: string; reason: string} } |
  *   { v: number; t: 'invoke-cancel'; from: string; callId: string } |

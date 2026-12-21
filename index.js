@@ -21,6 +21,7 @@ import { RoomStore } from './host/room-store.js'
 import { InvokeStore } from './host/invoke-store.js'
 import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor } from './host/executor.js'
+import { isFederationDescendant } from './host/loop-guard.js'
 import { ADVERTISED_CAPABILITIES } from './host/capabilities.js'
 import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
@@ -597,8 +598,13 @@ export function apply(ctx, config = {}) {
 
   // 派活：收集 chunk 供一次性 REST 返回；emit 回调把 chunk 实时推给 SSE 流。
   // 无论走哪条路径，都把这次派活记入历史（成功/失败/取消/耗时）。
-  const invoke = async (target, capability, params, emit, callIdOverride) => {
+  const invoke = async (target, capability, params, emit, callIdOverride, viaOverride) => {
     const callId = callIdOverride || `web-${crypto.randomUUID()}`
+    // 跨节点环检测链（0.0.19）：默认把本机记为发起节点；工具层可传 agent.federationVia
+    // 续接已有链。目标 daemon 发现链中含自己即拒绝，堵住任意入口的二次转派回环。
+    const via = Array.isArray(viaOverride) && viaOverride.length
+      ? viaOverride.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 16)
+      : (peerId ? [peerId] : [])
     const startedAt = Date.now()
     const chunks = []
     // 幂等键：调用方可在 params.idempotencyKey 显式给（uuidV7 等），透传给对端去重；
@@ -620,6 +626,7 @@ export function apply(ctx, config = {}) {
       : params
     const resultP = daemon.invoke({
       callId, target, capability,
+      ...(via.length ? { via } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(mergedParams === undefined ? {} : { params: mergedParams }),
     }, event => {
@@ -702,6 +709,19 @@ export function apply(ctx, config = {}) {
   }
   ctx.inject(['systemPrompt', 'tools'], scope => {
     const offs = []
+    // 子 agent 谱系图（0.0.19）：child agent id → parent session id。
+    // 内核 childSessionMeta 只挑白名单字段、不继承插件自定义 meta，派活标记无法直接随子
+    // agent 传递；改由 subagent/start 事件边（parentSessionId → id）追溯多代后代。
+    // 有界，避免长期运行无界增长。
+    const subagentParents = new Map()
+    const offSubagentStart = ctx.on?.('subagent/start', info => {
+      if (!info || typeof info.id !== 'string') return
+      const parent = typeof info.parentSessionId === 'string' ? info.parentSessionId : ''
+      if (!parent) return
+      subagentParents.set(info.id, parent)
+      if (subagentParents.size > 4096) subagentParents.delete(subagentParents.keys().next().value)
+    })
+    if (offSubagentStart) offs.push(offSubagentStart)
     if (typeof scope.systemPrompt?.section === 'function') {
       offs.push(scope.systemPrompt.section({
         name: 'federation-peers',
@@ -752,8 +772,10 @@ export function apply(ctx, config = {}) {
           // 硬拒绝再次派活——被派活方不许把任务/子任务再转派给其它节点。
           // executor 给派活会话打 fed- 前缀（见 host/executor.js），这里据此拦截。
           // 大小写不敏感 + fail-closed：exec.agent 缺失时拒绝，堵住 FED-x 变体与上下文缺失绕过。
-          const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
-          if (!sessionId || /^fed-/i.test(sessionId)) {
+          const agent = exec?.agent
+          const sessionId = typeof agent?.id === 'string' ? agent.id : ''
+          const header = agent?.session?.header
+          if (!sessionId || isFederationDescendant(sessionId, header, subagentParents)) {
             return { ok: false, code: 'dispatch-loop-guard', text: '本会话由联邦派活创建，禁止再派活给其它节点（防死循环）' }
           }
           const target = typeof args?.target === 'string' ? args.target.trim() : ''
@@ -767,7 +789,10 @@ export function apply(ctx, config = {}) {
           if (runtimeModel.provider) params.provider = runtimeModel.provider
           if (runtimeModel.model) params.model = runtimeModel.model
           if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
-          const res = await invoke(target, 'agent', params, undefined, `tool-${crypto.randomUUID()}`)
+          // 续接 executor 挂在 agent 上的链：任何二次转派都带完整 via，目标 daemon 能识别回环。
+          const inheritedVia = Array.isArray(exec?.agent?.federationVia)
+            ? exec.agent.federationVia : undefined
+          const res = await invoke(target, 'agent', params, undefined, `tool-${crypto.randomUUID()}`, inheritedVia)
           if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
           const timeFields = {
             startedAt: res.startedAt, startedAtText: res.startedAtText,

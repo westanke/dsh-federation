@@ -190,6 +190,10 @@ test/*.mjs               ← e2e（17 套）
 - `degradedSelect 让 goal guard 失效` — 模型回退 select 失败时把 `state.agent` 置 null，guard 的 `liveAgent.id !== state.agent.id` 恒真，旧 agent 的 armed goal 永久残留续跑。0.0.18 置 null 前先 disarm 旧 agent。回归 `test/goal-guard-degraded.mjs`。
 - `重连固定间隔 = 风暴 / 假绿断言` — `local-transport.js` 固定 1s 重连改指数退避 250ms→30s；`daemon.js` `this.options.logger`（constructor 从未赋值 `this.options`）改 `this.logger`；`test/reliability.mjs` 读恒为 0 的 `seenInbound` 是假绿，改读 `idem.stats().size`。
 
+- `跨节点回环 daemon 层无人拦` — 工具层 `fed-` 守卫只管本机 agent，REST/CLI/子 agent 转派能形成 A→B→C→A。0.0.19 `invoke` 帧加 `via?: string[]`（只增不撤），入站发现含本机 id 即回 `loop-detected` 不执行；否则追加本机 id 传给 executor → `agent.federationVia` → 工具续传。`onEnvelope` 的 invoke 路由必须透传 `framed.via`，否则链到不了 `onInvoke`（loop-chain 测出「含本机仍执行」）。回归 `test/loop-chain.mjs`。
+
+- `子 agent 派生绕过 fed- 守卫` — 内核 `childSessionMeta()` 只挑五个白名单字段，插件自定义 meta 不继承。0.0.19 订阅 `subagent/start`（`id`→`parentSessionId`）维护有界谱系图，工具守卫调纯函数 `isFederationDescendant()`（`host/loop-guard.js`）上溯至多 16 跳；事件未到时用 `header.origin==='subagent' && /^fed-/i.test(header.parentSession)` 兜底，sid 缺失 fail-closed。判定以 `origin` 为准（`parentSession` 单看不足以分类）。回归 `test/loop-guard.mjs`。
+
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
 ---

@@ -263,6 +263,8 @@ export function createAgentExecutor(ctx, options = {}) {
     if (!state.agent) {
       try {
         state.agent = await ctx.agentLoop.create(state.sessionId, modelSelection, meta)
+        // 把链挂到 agent，工具层派活时读它续传；挂不上（冻结对象）只降级，不影响主流程。
+        try { state.agent.federationVia = state.via.slice() } catch { /* 降级 */ }
       } catch {
         return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
       }
@@ -395,6 +397,9 @@ export function createAgentExecutor(ctx, options = {}) {
         guardInstalled: false,
         offGoalGuard: null,
         goalsSvc: null,
+        // 跨节点环检测链：daemon 已把本机 peerId 追加进 via，工具层读 agent.federationVia
+        // 续传，任何二次转派（含子 agent）都带链；老内核 agent 对象不可写时只降级。
+        via: Array.isArray(request.via) ? request.via.slice(0, 16) : [],
       }
       let lastOutcome = { ok: false, code: 'runtime-error' }
       try {

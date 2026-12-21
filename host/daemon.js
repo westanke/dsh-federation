@@ -295,6 +295,9 @@ export class FederationDaemon {
       v: 1, t: 'invoke', from: this.identity.id,
       callId, capability: request.capability,
       ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
+      ...(Array.isArray(request.via) ? {
+        via: request.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 16),
+      } : {}),
       ...(request.params === undefined ? {} : { params: request.params }),
     }
     void this.transport.send(request.target, envelope).catch(() => {
@@ -512,6 +515,7 @@ export class FederationDaemon {
         callId: framed.callId, target: this.identity.id,
         capability: framed.capability,
         ...(framed.idempotencyKey ? { idempotencyKey: framed.idempotencyKey } : {}),
+        ...(Array.isArray(framed.via) ? { via: framed.via } : {}),
         ...(framed.params === undefined ? {} : { params: framed.params }),
       })
       return
@@ -591,6 +595,20 @@ export class FederationDaemon {
       return
     }
 
+    // 跨节点环检测（0.0.19）：via 是「已处理过该任务链的节点 peerId」序列。链中含本机
+    // 说明任务在 A→B→…→A 绕回起点，直接拒绝，不给 agent 任何续跑机会。旧版对端不带
+    // via → 空数组放行，保持向后兼容；nextVia 交给 executor 挂到 agent 供工具层续传。
+    const via = Array.isArray(request.via)
+      ? request.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 16) : []
+    if (via.includes(this.identity.id)) {
+      this.audit?.record('invoke-loop-detected', {
+        peer: from, callId: request.callId, via: via.join('>'),
+      })
+      done(false, { code: 'loop-detected' })
+      return
+    }
+    const nextVia = [...via, this.identity.id].slice(-16)
+
     // 幂等键：合法化后先查结算记录，命中直接重放上次结果（含失败），不再执行。
     const key = String(request.idempotencyKey || request.callId || '')
       .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128)
@@ -668,7 +686,7 @@ export class FederationDaemon {
           return
         }
       }
-      const result = await this.executor.run(request, event => {
+      const result = await this.executor.run({ ...request, via: nextVia }, event => {
         if (controller.signal.aborted) return // 取消后不再回传 chunk
         // 进度旁路：采最近一段 chunk 文本（有界），供 invoke-status 查询展示。
         if (event?.kind === 'chunk' && typeof event.text === 'string') {

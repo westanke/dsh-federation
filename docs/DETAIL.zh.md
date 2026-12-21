@@ -102,3 +102,11 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 
 模型回退里 `agent.model.select()` 失败（老内核无 select）时把 `state.agent` 置 null 重建，但 goal guard 的 `liveAgent.id !== state.agent.id` 判断因此恒真，旧 agent 的 armed goal 无人 disarm → goal-round-driver 反复续跑。0.0.18 在置 null 前先 `disarm` 旧 agent。回归 `test/goal-guard-degraded.mjs`。另修 `host/local-transport.js` 固定 1s 重连为指数退避 250ms→30s；`host/daemon.js` 的 `this.options.logger`（constructor 从未赋值 `this.options`）改为 `this.logger`；`test/reliability.mjs` 的 `seenInbound` 恒为 0 假绿改为读 `idem.stats().size`。
 
+### 跨节点派活必须带 via 链，目标发现回环即拒
+
+工具层 `fed-` 守卫只管住本机 agent 的 `federation_dispatch`，拦不住 REST `/federation/invoke`、CLI 或被派活方派生的子 agent 再转派；A→B→C→A 的多节点回环在 daemon 层无人能拦。0.0.19 给 `invoke` 帧加 `via?: string[]`（wire 字段，只增不撤，旧版不带 via 向后兼容）。派活方 daemon 默认把本机 `peerId` 记为链首；入站 `onInvoke` 若发现 `via` 含本机 `identity.id`，立即回 `invoke-done` 固定码 `loop-detected` 并落审计 `invoke-loop-detected`，**不创建 agent、不执行**；否则把本机 id 追加到链尾（上限 16 跳）传给 executor，executor 把链挂在 `state.agent.federationVia`，工具层再据它续传。注意 `onEnvelope` 的 invoke 路由也必须透传 `framed.via`，否则帧里的链到不了 `onInvoke`（曾在 `test/loop-chain.mjs` 上暴露为「含本机仍执行」）。回归 `test/loop-chain.mjs`。
+
+### 子 agent 派生绕过 fed- 守卫
+
+内核 `childSessionMeta()`（`dsh-subagent/src/child-agent.ts:127-144`）只挑 cwd/agentPreset/parentSession/origin/delegationDepth 五个白名单字段，插件写在派活会话上的自定义 meta 不会随子 agent 继承；因此被派活方只要用 `subagent` 派生一个子 agent，就能拿非 `fed-` 的 sessionId 再调 `federation_dispatch`，绕过工具守卫。0.0.19 改为：插件订阅内核 `subagent/start` 事件（`info.id` → `info.parentSessionId`）维护有界谱系图，工具守卫调用纯函数 `isFederationDescendant(sessionId, header, parents)`（`host/loop-guard.js`），沿谱系上溯至多 16 跳，任何一跳命中 `fed-` 即拒；事件边还没到时用 `header.origin === 'subagent' && /^fed-/i.test(header.parentSession)` 兜底；`sessionId` 缺失 fail-closed。判定抽成纯函数便于单测多代链。回归 `test/loop-guard.mjs`（新增第三代子 agent / header 兜底 / fail-closed 断言）。注意 `parentSession` 单独不足以分类（side/rewind 也有），以 `origin === 'subagent'` 为准。
+

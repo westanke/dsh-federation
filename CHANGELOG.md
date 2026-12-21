@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.19 (2026-12-22)
+
+- **彻底堵住派活绕过路径（用户 2026-12-21 引用「已知未覆盖」说「继续」）**：0.0.18 的 `fed-` 守卫只管本机 agent 的 `federation_dispatch` 工具，REST `/federation/invoke`、CLI 以及被派活方派生的子 agent 仍能转派，A→B→C→A 多节点回环在 daemon 层无人能拦。两层加固：①**跨节点 via 链**：`invoke` 帧加 `via?: string[]`（wire 只增不撤），派活 daemon 把本机 peerId 记为链首，入站发现链含本机 `identity.id` 立即回 `invoke-done` 固定码 `loop-detected` + 落审计 `invoke-loop-detected`，不建 agent 不执行；否则追加本机 id（上限 16 跳）经 executor 挂到 `agent.federationVia` 供工具续传。②**子 agent 谱系守卫**：内核 `childSessionMeta()` 只挑五字段白名单、不继承插件自定义 meta，改订阅内核 `subagent/start` 事件（`id`→`parentSessionId`）维护有界谱系图，工具守卫调纯函数 `isFederationDescendant(sessionId, header, parents)`（`host/loop-guard.js`）上溯至多 16 跳，命中 `fed-` 即拒；事件未到时用 `header.origin === 'subagent' && /^fed-/i.test(header.parentSession)` 兜底，sid 缺失 fail-closed。判定抽成纯函数便于单测多代链。
+- **同步**：`host/transport.js` FedEnvelope typedef 补 `via`、`docs/DETAIL.md`/`DETAIL.zh.md` 补两条坑位与 wire 说明、`docs/TECHNICAL.md`/`TECHNICAL.en.md` 验证状态、AGENTS.md 坑位索引。新增 `host/loop-guard.js`、`test/loop-chain.mjs`，增强 `test/loop-guard.mjs`（第三代子 agent / header 兜底 / fail-closed）。全量 37 套 e2e 退出码 0。
+
 ## 0.0.18 (2026-12-21)
 
 - **死循环隐患排查与修复（用户要求「继续验证、发现 bug 并修复，尤其各种爱死循环的重点关注」）**：两名审查代理只读审查 + 逐条核实代码，修复 4 条死循环路径与 6 条健壮性问题。①**显式 sessionId 绕过 fed- 守卫**：`host/executor.js` 对派活会话强制 `fed-` 前缀（外部显式 sid 也加），工具守卫改大小写不敏感 + `exec.agent` 缺失 fail-closed，堵住 A→B→A 回环；②**inflight 重试饥饿环**：`host/daemon.js` 幂等 `begin(key)` 失败不再静默丢弃，改为挂起等首次结算后重放（带上限防悬挂），切断「重试→丢弃→超时→重试」；③**degradedSelect 使 goal guard 失效**：切模型失败前置 null 前先 disarm 旧 agent 的 armed goal，掐断 goal-round-driver 反复续跑；④**子 agent 派生绕过**：FED_GUARD 明禁派生子 agent（提示词层软约束，内核侧硬继承需另行配合）。
