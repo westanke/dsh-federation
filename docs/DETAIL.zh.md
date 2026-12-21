@@ -20,6 +20,10 @@
 
 界面入口不要注入 `conversation.composer.dock` 这类 session scope 槽位：新开会话时该槽位的声明重建，之前注册的 entry 会丢失，表现为「新会话看不到联邦入口」。改用 root scope 的 `plugins.tab`（插件页独立 tab）承载完整面板。状态胶囊是纯展示（非入口），可以放 session scope 槽位——现分两处：`conversation.input.left`（输入框内精简版）+ `conversation.composer.dock`（下方状态条原版），新会话重建最多丢数字、不影响派活。回归见 `test/entry-slot.mjs`——它真正加载 client 模块并调用 `apply`，断言注入三处槽位、注册 id 与 label thunk。
 
+### 非 baseline 服务别进静态 inject
+
+插件声明的静态 `inject` 是硬依赖：fiber 激活时会等待这些服务就绪，服务缺席或尚未注册就整包 activate 失败、被插件管理器回滚。0.0.9 把 `inputTriggers` 写进 client 的静态 `inject`，但它是 `dsh-client-ui-input-trigger` 插件动态注册的服务、不是内核 baseline，在 DSH 0.3.0-rc.3 上激活时未就绪，于是装上 0.0.9 又退回 0.0.7。正确做法：`inject` 只放内核 baseline（如 `slots`），非 baseline 服务在 `apply` 内用 `ctx.inject(['inputTriggers'], …)` 动态等待，服务缺席只降级 `@` 派活、不阻塞插件激活。Host 侧 `systemPrompt`/`tools` 同理——没声明进 inject 时用可选链 `ctx.systemPrompt?.section` 会因服务未注入到 ctx 而静默跳过，功能加载成功却不生效，改用 `ctx.inject`。回归见 `test/member-environment.mjs`。
+
 ### 端口 0 与空白名单 = 节点全灭
 
 `listenPort: 0` 会让 `ready = !!listenPort` 为 false，daemon 根本不启动，`/federation/health` 等路由一起 404——面板上看就是「0 个节点且没有报错」。同理 `allowedPeers: []` 是**显式空白名单 = 拒绝所有**，不是「还没设置」。现在端口留空或 0 自动取默认 43010，`allowedPeers` 空数组改为放行所有 peer，另加 `blockedPeers` 黑名单（优先拒绝）。回归见 `test/peer-policy.mjs`。

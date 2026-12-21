@@ -150,6 +150,7 @@ test/*.mjs               ← e2e（17 套）
 - `默认模型优先级` — 单次 params > 运行时 `/federation/model` > config > 宿主默认。
 - `README 双站/双语漂移` — 改能力必须同批改 `README.md` 与 `README_EN.md`；机器向内容写进 `docs/TECHNICAL.md` / `docs/TECHNICAL.en.md`，别堆回 README（README 只留快速上手）。
 - `会话级槽位新会话丢 entry` — 界面**入口**不要注入 `conversation.composer.dock` 这类 session scope 槽位，新会话声明重建时 entry 丢失；用 root scope 的 `plugins.tab`。纯展示胶囊可用 session scope：输入框内精简版走 `conversation.input.left`（模型选择器前），下方状态条原版走 `conversation.composer.dock`，丢了最多没数字、不影响派活。回归见 `test/entry-slot.mjs`。
+- `非 baseline 服务别进静态 inject` — 静态 `inject` 是硬依赖：fiber 激活时等服务就绪，服务缺席/未就绪就整包 activate 失败、被回滚（0.0.9 在 0.3.0-rc.3 上因此从 0.0.9 退回 0.0.7）。`inputTriggers` 由 `dsh-client-ui-input-trigger` 插件动态注册，不是内核 baseline——必须 `ctx.inject(['inputTriggers'], …)` 动态等待，服务缺席只降级对应功能。Host 侧 `systemPrompt`/`tools` 同理：没声明进 inject 时用可选链 `ctx.systemPrompt?.section` 会静默跳过、功能加载成功却不生效，改用 `ctx.inject`。回归 `test/member-environment.mjs`。
 - `成员简报只记名字不记路径` — 成员工具能力（adb/hdc 等）只上报工具名，不采集可执行文件路径/IP/主机名/令牌；开启主机名需显式 `includeHostname: true`。回归 `test/member-environment.mjs` 断言画像无 `/` 与 `192.`。
 - `成员引进 prompt 与 @ 派活` — 成员 hello 上报 env → daemon 存 peer → `systemPrompt.section` 注入成员清单 + `federation_dispatch` 工具；会话里 `@` source 走 `InputTriggerSource`（candidates/codec.serialize/matchEnter），「@成员 任务」整行拦截调 `/federation/invoke` 不走本地 agent。serialize 是「把成员引进 prompt」的落点。回归 `test/member-environment.mjs`。
 - `iroh 双 serve 连不上` — iroh + 会合发现时自动走 mesh 全互联（每台主机同时 serve + dial 所有其他节点），不要再让用户填 serve/dial；静态 ticket 无发现才保留单连。回归见 `test/iroh-fullmesh.mjs` 与 `test/mesh.mjs`。

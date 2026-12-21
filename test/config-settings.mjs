@@ -48,6 +48,15 @@ function makeCtx(routes, disposers, editor) {
     get: key => key === 'configEditor' ? editor : undefined,
     fiber: { entry: 'federation-panel' },
     effect(handler) { const dispose = handler(); disposers.push(dispose); return dispose },
+    inject(deps, handler) {
+      const scope = {
+        systemPrompt: { section: () => () => {} },
+        tools: { register: () => () => {} },
+      }
+      const dispose = handler(scope)
+      disposers.push(dispose)
+      return dispose
+    },
     agentLoop: {
       async create(id) {
         return {

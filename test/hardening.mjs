@@ -68,6 +68,15 @@ async function withInstances(configs, fn) {
     const ctx = {
       logger: { info() {}, warn() {}, error() {} },
       effect(handler) { const dispose = handler(); disposers.push(dispose); return dispose },
+      inject(deps, handler) {
+        const scope = {
+          systemPrompt: { section: () => () => {} },
+          tools: { register: () => () => {} },
+        }
+        const dispose = handler(scope)
+        disposers.push(dispose)
+        return dispose
+      },
       agentLoop: {
         async create(id) {
           return {
@@ -228,6 +237,15 @@ async function testCLI() {
   const ctx = {
     logger: { info() {}, warn() {} },
     effect(handler) { const d = handler(); disposers.push(d); return d },
+    inject(deps, handler) {
+      const scope = {
+        systemPrompt: { section: () => () => {} },
+        tools: { register: () => () => {} },
+      }
+      const d = handler(scope)
+      disposers.push(d)
+      return d
+    },
     agentLoop: { async create(id) { return {
       id, followup() {}, async whenIdle() {},
       session: { ownEvents() { return [] } }, abort() {},

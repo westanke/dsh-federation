@@ -938,16 +938,22 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'inputTriggers'],
+      // 只静态依赖内核 baseline 服务。inputTriggers 由 ui-input-trigger 插件动态注册，
+      // 写进硬依赖会在它尚未就绪时让本 fiber 激活失败（DSH 0.3.0-rc.3 实测回滚）。
+      // 改在 apply 内用 ctx.inject 动态等待：缺席只降级 @ 派活，不阻塞插件激活。
+      inject: ['slots'],
       apply(ctx) {
         const locale = ctx.get('locale')
         const FederationPanel = makePanel(locale)
         const CompactCapsule = makeCapsule(locale, 'compact')
         const BarCapsule = makeCapsule(locale, 'bar')
-        const inputTriggers = ctx.get('inputTriggers')
-        const offMention = typeof inputTriggers?.registerSource === 'function'
-          ? inputTriggers.registerSource(makeMentionSource(locale))
-          : undefined
+        // 动态等待 inputTriggers 服务（非 baseline，由 dsh-client-ui-input-trigger 注册）。
+        // fiber 随父 ctx 一起 dispose，callback 返回的 cleanup 会注销 source。
+        ctx.inject(['inputTriggers'], scope => {
+          const inputTriggers = scope.inputTriggers
+          if (typeof inputTriggers?.registerSource !== 'function') return
+          return inputTriggers.registerSource(makeMentionSource(locale))
+        })
         // 完整面板入口（root scope tab）+ 状态胶囊两处（输入框工具行左侧 + 输入框下方状态条）。
         const offTab = ctx.slots.inject('plugins.tab', () =>
           ctx.slots.register(
@@ -979,7 +985,7 @@ window.__ModuleLoader__.load({
             },
             BarCapsule,
           ))
-        return () => { offTab?.(); offInput?.(); offDock?.(); offMention?.() }
+        return () => { offTab?.(); offInput?.(); offDock?.() }
       },
     }
   },

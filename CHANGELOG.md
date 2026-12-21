@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **修复 0.0.9 在 DSH 0.3.0-rc.3 上激活失败回滚到 0.0.7**（2026-12-21）：0.0.9 的 client 把非 baseline 服务 `inputTriggers` 写进静态 `inject`，该服务由 `dsh-client-ui-input-trigger` 插件动态注册、fiber 激活时尚未就绪，导致整包 activate 失败被回滚。改为 `inject: ['slots']` 只保留 baseline 硬依赖，在 `apply` 内用 `ctx.inject(['inputTriggers'], …)` 动态等待——服务缺席只降级 `@` 派活，不阻塞插件激活。Host 侧 `systemPrompt`/`tools` 同样由可选链 `ctx.systemPrompt?.section` 改为 `ctx.inject(['systemPrompt','tools'], …)` 动态等待，修复「功能加载成功却不生效」。`engines.dsh` 不变（版本检查本就通过，问题在激活阶段）。回归 `test/member-environment.mjs` + `test/entry-slot.mjs` 断言静态 inject 不再含 inputTriggers、改用 ctx.inject。
+
 ## 0.0.9 (2026-12-21)
 
 - **成员引进 prompt + `@` 派活**（2026-12-21）：联邦成员握手时上报简单环境画像（os/arch/language/runtime + 可用工具能力如 `adb`/`hdc`，只记工具名不记路径，隐私不采集 IP/令牌/路径）。Host 侧 `systemPrompt.section` 把在线成员清单（含环境）注入每次模型请求，让 agent 知道有哪些成员可调动；注册 `federation_dispatch` 工具，agent 据此把任务派给指定成员。Client 侧注册 `@` source（`trigger:'@'`，组名 `federation`）：`candidates` 列成员（含环境描述）、`codec.serialize` 把成员序列化成结构化文本引进 prompt、`matchEnter` 拦截「@成员 任务」整行直接调 `/federation/invoke` 派活（不走本地 agent，机制同 `/goal`）。`test/member-environment.mjs` 覆盖环境采集/隐私边界/hello 上报/工具与 source 注册。

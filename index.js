@@ -525,7 +525,10 @@ export function apply(ctx, config = {}) {
   // ① systemPrompt：把当前在线联邦成员（含握手上报的环境/能力画像）注入每次模型请求的
   //    system prompt，让本地 agent 知道「有哪些成员可调动、各自什么系统/语言/工具」。
   // ② tools：注册 federation_dispatch，agent 据此把任务派给指定成员（复用上面的 invoke）。
-  // 两者都注册在 ctx.effect 下，插件卸载即清理。
+  // 两者都注册在 ctx.inject 下：systemPrompt / tools 是内核 baseline 服务，但用
+  // ctx.inject 动态等待可在服务尚未就绪时优雅延后注册，不阻塞 daemon 激活；
+  // 插件卸载即清理。此前用未声明 inject 的可选链访问会因服务未注入到 ctx
+  // 而静默跳过，导致功能加载成功却不生效。
   const describeEnv = env => {
     if (!env || typeof env !== 'object') return ''
     const parts = []
@@ -550,17 +553,17 @@ export function apply(ctx, config = {}) {
       peers.length ? lines.join('\n') : '(no peers online)',
     ].join('\n')
   }
-  ctx.effect(() => {
+  ctx.inject(['systemPrompt', 'tools'], scope => {
     const offs = []
-    if (typeof ctx.systemPrompt?.section === 'function') {
-      offs.push(ctx.systemPrompt.section({
+    if (typeof scope.systemPrompt?.section === 'function') {
+      offs.push(scope.systemPrompt.section({
         name: 'federation-peers',
         order: 600,
         text: () => membersPrompt(),
       }))
     }
-    if (typeof ctx.tools?.register === 'function') {
-      offs.push(ctx.tools.register({
+    if (typeof scope.tools?.register === 'function') {
+      offs.push(scope.tools.register({
         name: 'federation_dispatch',
         description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the peer ids listed in the "Federated peers" system section. Only dispatch to peers that are online; the peer id is the exact id from that list.',
         parameters: {
@@ -604,7 +607,7 @@ export function apply(ctx, config = {}) {
       }))
     }
     return () => { for (const off of offs) { try { off?.() } catch { /* 卸载清理容错 */ } } }
-  }, 'federation.agent-bridge')
+  })
 
   // 房间消息：内存环形缓冲（面板即时读）+ JSONL 持久化（重启可回放）。
   const roomMessages = []

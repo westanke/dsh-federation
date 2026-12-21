@@ -145,6 +145,12 @@ async function withPair(fn) {
   const makeCtx = (routes, disposers) => ({
     logger: { info() {}, warn() {}, error() {} },
     effect(handler) { const dispose = handler(); disposers.push(dispose); return dispose },
+    inject(deps, handler) {
+      const scope = { systemPrompt: { section: () => () => {} }, tools: { register: () => () => {} } }
+      const dispose = handler(scope)
+      disposers.push(dispose)
+      return dispose
+    },
     agentLoop: {
       async create(id) {
         return {

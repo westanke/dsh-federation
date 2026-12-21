@@ -61,16 +61,20 @@ await daemon.close()
 
 // 3. index.js：成员清单 prompt 注入 + 派活工具注册
 const index = read('index.js')
-assert.ok(index.includes('ctx.systemPrompt?.section'), '应注册 systemPrompt.section')
+assert.ok(index.includes("ctx.inject(['systemPrompt', 'tools']"), 'Host 应通过 ctx.inject 动态等待 systemPrompt/tools')
+assert.ok(index.includes('scope.systemPrompt.section'), '应注册 systemPrompt.section')
 assert.ok(index.includes('federation-peers'), '应有成员清单 section 名')
-assert.ok(index.includes('ctx.tools?.register'), '应注册 agent 工具')
+assert.ok(index.includes('scope.tools.register'), '应注册 agent 工具')
 assert.ok(index.includes('federation_dispatch'), '应有派活工具名')
 assert.ok(index.includes('describeEnv(p.env)'), '成员清单应包含对端环境画像')
 assert.ok(index.includes('invoke(target, \'agent\''), '工具 execute 应复用派活入口')
+assert.ok(!index.includes('ctx.systemPrompt?.section'), '不得用未声明 inject 的可选链注册 systemPrompt')
+assert.ok(!index.includes('ctx.tools?.register'), '不得用未声明 inject 的可选链注册 tools')
 
 // 4. client.js：注册 @ 联邦成员 source（引进 prompt + 提交拦截派活）
 const client = read('client.js')
-assert.ok(client.includes("inject: ['slots', 'inputTriggers']"), 'client 应 inject inputTriggers')
+assert.ok(client.includes("inject: ['slots']"), 'client 静态 inject 只含 baseline 的 slots，不得硬依赖 inputTriggers')
+assert.ok(client.includes("ctx.inject(['inputTriggers']"), 'inputTriggers 应通过 ctx.inject 动态等待')
 assert.ok(client.includes('inputTriggers.registerSource'), '应注册 @ source')
 assert.ok(client.includes("trigger: '@'"), '@ source 的 trigger 应为 @')
 assert.ok(client.includes("name: 'federation'"), '@ source 应有 federation 组名')

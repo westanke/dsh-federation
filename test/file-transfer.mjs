@@ -52,6 +52,12 @@ function makeCtx(traces, disposers = []) {
   return {
     logger: { info() {}, warn() {} },
     effect(handler) { const dispose = handler(); disposers.push(dispose); return dispose },
+    inject(deps, handler) {
+      const scope = { systemPrompt: { section: () => () => {} }, tools: { register: () => () => {} } }
+      const dispose = handler(scope)
+      disposers.push(dispose)
+      return dispose
+    },
     agentLoop: {
       async create(id) {
         return {

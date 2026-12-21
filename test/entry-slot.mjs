@@ -51,7 +51,7 @@ const clientHalf = captured.factory(name => {
   if (name === 'react') return React
   throw new Error(`unexpected require: ${name}`)
 })
-assert.deepEqual(clientHalf.inject, ['slots', 'inputTriggers'], 'client 应声明 slots + inputTriggers 注入')
+assert.deepEqual(clientHalf.inject, ['slots'], 'client 只静态声明 baseline 的 slots；inputTriggers 必须动态等待')
 
 // 4. mock ctx，捕获 apply 实际注入的槽位与注册元数据。
 const registered = []
@@ -59,8 +59,14 @@ const injected = []
 const ctx = {
   get: key => {
     if (key === 'locale') return { getSnapshot: () => ({ active: 'zh-CN' }) }
-    if (key === 'inputTriggers') return { registerSource: () => () => {} }
     throw new Error(`unexpected get: ${key}`)
+  },
+  // 动态 inject：inputTriggers 服务由别的插件提供，mock 里直接回调注入。
+  inject: (deps, cb) => {
+    if (deps.includes('inputTriggers')) {
+      return cb({ inputTriggers: { registerSource: () => () => {} } })
+    }
+    return cb({})
   },
   slots: {
     inject: (slotName, cb) => {

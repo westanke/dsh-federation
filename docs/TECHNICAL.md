@@ -166,6 +166,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **设置面板字段简化**（issue IL4H07）：去掉 Git 所有者手填、仓库名固定只读；各可设置项加用途说明与默认值 placeholder。`engines.dsh` 放宽为 `>=0.3.0-rc.1 <0.4.0`（兼容 0.3.0-rc.1 起全系列）。
 - **默认值与节点策略**（issue IL4IK4 / `test/peer-policy.mjs`）：端口留空或 0 取默认 43010、白名单空数组放行所有 peer、黑名单优先拒绝、`config` 回显新增 `blockedPeers`；面板去掉手填 `name`（默认取 `peerId`），顶部加联机规则说明、每个字段带【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标记。
 - **成员引进 prompt + `@` 派活**（`test/member-environment.mjs`）：环境采集只含 os/arch/language/runtime + 工具名（不含 IP/路径/主机名）、hello 上报 env 存 peer 并暴露给 `/federation/peers`、`systemPrompt.section`（成员清单）+ `federation_dispatch` 工具注册、client 注册 `@` source（candidates/serialize/matchEnter 源码断言）。
+- **inject 硬依赖回滚修复**（issue 本地留档，`test/member-environment.mjs` + `test/entry-slot.mjs`）：0.0.9 把非 baseline 的 `inputTriggers` 写进静态 inject，在 DSH 0.3.0-rc.3 上激活时服务未就绪而整包回滚到 0.0.7。改为 client `inject:['slots']` + `ctx.inject(['inputTriggers'], …)`、Host `ctx.inject(['systemPrompt','tools'], …)` 动态等待；断言静态 inject 不含 inputTriggers、不使用未声明 inject 的可选链。实测运行版本 0.3.0-rc.3、Client 服务目录无 inputTriggers（`cordis_inspect`）。
 - **全量**：22 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / **member-environment** / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 

@@ -36,6 +36,12 @@ function mockCtx(routes, disposers) {
     get: () => undefined,
     fiber: { entry: 'federation-panel' },
     effect(handler) { const dispose = handler(); disposers.push(dispose); return dispose },
+    inject(deps, handler) {
+      const scope = { systemPrompt: { section: () => () => {} }, tools: { register: () => () => {} } }
+      const dispose = handler(scope)
+      disposers.push(dispose)
+      return dispose
+    },
     agentLoop: {
       async create(id) {
         return { id, followup() {}, async whenIdle() {}, abort() {}, session: { ownEvents: () => [] } }
