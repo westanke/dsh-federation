@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.17 (2026-12-21)
+
+- **会话进度主动查询（invoke-status pull 帧，2026-12-21 用户定）**：此前 federation 是单向 push——对端只回 `invoke-event`(chunk) 和 `invoke-done`，没有"你问我答"，对端 agent 卡死/不回话时派活方只能看 `pending` 挂着，看不到内部进度。新增 `invoke-status` / `invoke-status-resp` 帧：派活方 daemon 主动问、对端 daemon **直接从自己的在途表答**（绕开 agent 会话，卡死也能答）。daemon 加 `taskProgress` 旁路表（inbound/outbound/queued 三态 + 最近 chunk 预览，完成/取消/关闭即清理）、`statusSnapshot()`、`queryStatus(target, callId, timeoutMs)`；快照带 ISO 绝对时间 `startedAt` + `elapsedMs`，不回显宿主路径。能力位加 `status-v1`（只增不撤）。入口：`federation_status` 工具（schema+render，agent 可主动查）、REST `/federation/status`（GET 本机快照 / POST 查对端）、CLI `progress [TARGET [CALLID]]`、systemPrompt 补一句。兼容：旧版对端不认该帧 → 超时降级固定码 `timeout`，peer 离线 → `peer-not-found`。回归 `test/status.mjs`（含 agent 卡死 daemon 仍答、callId 过滤、绝对时间、降级、旁路表清理）+ 更新 `test/capabilities.mjs`。同步 `docs/DETAIL.md`/`DETAIL.zh.md`、`docs/TECHNICAL.md`/`TECHNICAL.en.md`、`host/transport.js` FedEnvelope typedef、`host/types.js` FedTaskStatus、AGENTS.md 坑位索引。
+- **模型回退改为「同会话切模型」，不再新开会话**（2026-12-21 用户定）：此前 `modelChain` 回退每个候选都 `agentLoop.create(sessionId=fed-UUID)`，模型执行力不行时切下一个等于新开派活会话。改为整个回退循环固定一个 sessionId；agent 已建成就用内核正统 `agent.model.select({provider,model,reasoningEffort})` 在当前会话切模型 + `followup` 重投同一任务，不重新 create（内核自动插入 `[model changed: …]` 提示、会话历史连续）；create 失败（无 agent 可复用）才用同一 sessionId 重建。老内核无 `select` 时降级重建并标 `degradedSelect`。goal guard 提到 run 层只装一次（闭包读 state.agent，重建后自动指向新 agent）。回执增 `sameSession: true`、`modelSwitches:[…]`。回退语义不变（仅模型级失败回退、timeout/cancelled/续接/单次覆盖不回退、失败不 emit、固定码不回显路径）。回归 `test/model-fallback.mjs` 强制断言 `create` 只 1 次、`select` 记录、全程 sessionId 一致；issue 本地留档 `调查报告/issue-本地留档-派活回退同会话切模型-20261221.md`。全量 34 套 e2e 全绿 + `npm run check` 通过。
+
 ## 0.0.16 (2026-12-21)
 
 - **修复「派活出去被反复执行/重建会话/拆任务再派回」死循环（goal 自动续跑，2026-12-21 用户报）**：0.0.15 已用 `fed-` 会话前缀在 `federation_dispatch` 工具层硬拦二次转派，但对端 agent 若擅自 `create_goal`（内核默认会 arm），`dsh-goal-round-driver` 会在本轮 idle 后自动续跑下一轮，形成死循环。0.0.16 两层拦截：①FED_GUARD 正文明禁 `create_goal`/`update_goal(resume)`/定时续跑 + 再派活；②执行层订阅 `goal/changed`，对派活会话被 arm 的 goal 立即 `disarm`（`ctx.get('goals')` 安全取服务、事件 live agent + id 比较、本轮末兜底 disarm），goal 服务缺席时降级为仅提示词约束。回归 `test/receipt-time.mjs`。

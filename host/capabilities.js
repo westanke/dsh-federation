@@ -11,13 +11,14 @@ export const CAPABILITY_BASE = {
   FILE: 'file',
   ROOM: 'room',
   ECHO: 'echo',
+  STATUS: 'status',
 }
 
 /**
  * 本机 hello 上报的能力位——只增不撤，旧版本永不删除。
  * 升级某能力时追加 `base-v(N+1)`，不要重命名或移除已有的 `base-vN`。
  */
-export const ADVERTISED_CAPABILITIES = ['agent-v1', 'file-v1', 'room-v1', 'echo-v1']
+export const ADVERTISED_CAPABILITIES = ['agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1']
 
 const BASE_RE = /^[a-z0-9-]+$/
 

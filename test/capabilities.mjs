@@ -9,8 +9,8 @@ import {
 } from '../host/capabilities.js'
 
 // === 基线常量 ===
-assert.deepEqual(CAPABILITY_BASE, { AGENT: 'agent', FILE: 'file', ROOM: 'room', ECHO: 'echo' })
-assert.deepEqual(ADVERTISED_CAPABILITIES, ['agent-v1', 'file-v1', 'room-v1', 'echo-v1'])
+assert.deepEqual(CAPABILITY_BASE, { AGENT: 'agent', FILE: 'file', ROOM: 'room', ECHO: 'echo', STATUS: 'status' })
+assert.deepEqual(ADVERTISED_CAPABILITIES, ['agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1'])
 
 // === versionedCapability：正常 / 非法 ===
 assert.equal(versionedCapability('agent'), 'agent-v1')
@@ -54,5 +54,11 @@ assert.deepEqual(advertiseFor(['agent', 'file', 'agent', 'echo', 'unknown']),
 assert.deepEqual(advertiseFor(['agent', 'agent', 'agent']), ['agent-v1'])
 assert.deepEqual(advertiseFor(['room', 'file', 'room', 'file']), ['room-v1', 'file-v1'])
 assert.deepEqual(advertiseFor([]), [])
+
+// status 能力位（会话进度查询）：只增不撤，映射与协商同其它能力
+assert.equal(versionedCapability('status'), 'status-v1')
+assert.deepEqual(advertiseFor(['status']), ['status-v1'])
+assert.equal(capabilitySupported(['status-v1'], 'status-v1'), true)
+assert.equal(capabilitySupported(['status-v1'], 'status-v2'), false)
 
 console.log('capabilities: all assertions passed')

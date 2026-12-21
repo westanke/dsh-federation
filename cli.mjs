@@ -16,6 +16,7 @@
  *   room send TEXT [--to PEER] 房间广播/单发
  *   room messages [--replay]  查看房间消息
  *   history [--limit N]       派活历史
+ *   progress [TARGET [CALLID]]  会话进度（不带 TARGET=本机快照；带 TARGET=查对端 daemon）
  *   audit [--limit N]         安全审计事件
  *   model [set K=V ...]        查看/调整默认模型（K=provider|model|reasoningEffort）
  *   file list                  查看收到的文件
@@ -161,6 +162,16 @@ try {
       out(await get(`/federation/audit?limit=${limit}`))
       break
     }
+    case 'progress': {
+      const [target, callId] = rest
+      if (!target) {
+        // 本机快照：GET /federation/status
+        out(await get('/federation/status'))
+      } else {
+        out(await post('/federation/status', { target, ...(callId ? { callId } : {}) }))
+      }
+      break
+    }
     case 'ticket': out(await get('/federation/iroh-ticket')); break
     case 'file': {
       if (rest[0] === 'list') out(await get('/federation/file/list'))
@@ -188,7 +199,7 @@ try {
       break
     }
     default:
-      fail(`未知命令: ${cmd}（用 status/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket）`)
+      fail(`未知命令: ${cmd}（用 status/health/diagnostics/invoke/stream/cancel/batch/room/history/progress/audit/model/file/ticket）`)
   }
 } catch (err) {
   fail(err?.message ?? String(err))

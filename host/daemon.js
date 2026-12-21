@@ -29,6 +29,7 @@
  * - 房间消息只投递给本机订阅者（由桥推给手机），不回显给发送方以外的房间。
  */
 import { decodeFedEnvelope, encodeFedEnvelope } from './transport.js'
+import { randomUUID } from 'node:crypto'
 import { IdempotencyStore } from './idempotency.js'
 import { capabilitySupported, ADVERTISED_CAPABILITIES } from './capabilities.js'
 import { decide, applyApproval, normalizeMode } from './permission.js'
@@ -99,6 +100,11 @@ export class FederationDaemon {
     this.pending = new Map()
     /** 在途入站派活：callId → AbortController（recipient 侧取消）。 */
     this.runningInbound = new Map()
+    /** 会话进度旁路表：callId → {direction, peer, capability, startedAt, lastText}。
+     *  只服务于 invoke-status 查询，不改变 pending/runningInbound 的既有语义与 value 形状。 */
+    this.taskProgress = new Map()
+    /** 在途状态查询：requestId → {resolve, timer}；收到 invoke-status-resp 时兑现。 */
+    this.statusRequests = new Map()
     /** 离线排队：callId → {target, request, emit, resolve, timer, queuedAt}。 */
     this.queuedInvokes = new Map()
     this.queueOffline = options.queueOffline === true
@@ -133,6 +139,8 @@ export class FederationDaemon {
     this.started = false
     /** invoke 端到端超时：对端崩溃/丢 done 帧时不能让 pending 永久悬挂。 */
     this.invokeTimeoutMs = Number(options.invokeTimeoutMs) || 90000
+    /** invoke-status 查询超时：对端旧版不认该帧时不能永久悬挂。 */
+    this.statusTimeoutMs = Number(options.statusTimeoutMs) || 10000
     /** peer 存活：lastSeen 时间戳 + 心跳，用于过滤掉已离线但传输层尚未清理的 peer。 */
     this.peerLastSeen = new Map()
     this.peerTtlMs = Number(options.peerTtlMs) || 90000
@@ -258,6 +266,7 @@ export class FederationDaemon {
       done = true
       clearTimeout(timer)
       this.pending.delete(callId)
+      this.taskProgress.delete(callId)
       resolve(value)
     }
     const timer = setTimeout(() => {
@@ -265,6 +274,10 @@ export class FederationDaemon {
       finish({ ok: false, code: 'timeout' })
     }, this.invokeTimeoutMs)
     this.pending.set(callId, { target: request.target, emit, resolve: finish })
+    this.taskProgress.set(callId, {
+      direction: 'outbound', peer: request.target, capability: request.capability,
+      startedAt: Date.now(), lastText: '',
+    })
     const envelope = {
       v: 1, t: 'invoke', from: this.identity.id,
       callId, capability: request.capability,
@@ -279,8 +292,13 @@ export class FederationDaemon {
   /** 目标离线时入队；上线 hello 后 flush，超时前保持 promise 挂起（语义与在途一致）。 */
   queueInvoke(request, emit, callId) {
     return new Promise(resolve => {
+      this.taskProgress.set(callId, {
+        direction: 'outbound', peer: request.target, capability: request.capability,
+        startedAt: Date.now(), lastText: '', queued: true,
+      })
       const timer = setTimeout(() => {
         this.queuedInvokes.delete(callId)
+        this.taskProgress.delete(callId)
         this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'offline-queue' })
         resolve({
           ok: false, code: 'timeout', queued: true,
@@ -292,6 +310,7 @@ export class FederationDaemon {
         target: request.target, request, emit,
         resolve: value => {
           clearTimeout(timer)
+          this.taskProgress.delete(callId)
           // 上线 flush 后成功发出：结果带「曾回退到队列」的标记（固定码，无路径）。
           resolve(value && typeof value === 'object'
             ? { ...value, transportFallback: { from: 'direct', to: 'offline-queue', reason: 'peer-offline' } }
@@ -309,6 +328,9 @@ export class FederationDaemon {
       this.queuedInvokes.delete(callId)
       clearTimeout(item.timer)
       if (this.pending.has(callId)) { item.resolve({ ok: false, code: 'runtime-error' }); continue }
+      // 排队→在途：把进度条目的 queued 标记去掉，保持原 startedAt（含排队等待时长）。
+      const progress = this.taskProgress.get(callId)
+      if (progress) progress.queued = false
       this.dispatch(item.request, item.emit, item.resolve, callId)
     }
   }
@@ -322,6 +344,7 @@ export class FederationDaemon {
     if (queued) {
       this.queuedInvokes.delete(callId)
       clearTimeout(queued.timer)
+      this.taskProgress.delete(callId)
       this.audit?.record('invoke-cancelled', { peer: queued.target, callId, reason: 'queued' })
       queued.resolve({ ok: false, code: 'cancelled' })
       return true
@@ -330,12 +353,65 @@ export class FederationDaemon {
     if (!pending) return false
     // 先移除再 resolve：避免 invoke-done 迟到时重复结算。
     this.pending.delete(callId)
+    this.taskProgress.delete(callId)
     this.audit?.record('invoke-cancelled', { peer: pending.target, callId, reason: 'inflight' })
     pending.resolve({ ok: false, code: 'cancelled' })
     void this.transport.send(pending.target, {
       v: 1, t: 'invoke-cancel', from: this.identity.id, callId,
     }).catch(() => {})
     return true
+  }
+
+  /**
+   * 本机会话进度快照：从 taskProgress 旁路表汇总，不经过 agent 会话。
+   * 给 callId 只返回该任务；否则返回全部在途。绝对时间 + 已运行时长，不含宿主路径。
+   */
+  statusSnapshot(callId) {
+    const now = Date.now()
+    const rows = []
+    for (const [id, p] of this.taskProgress) {
+      if (callId && id !== callId) continue
+      rows.push({
+        callId: id,
+        direction: p.direction,
+        peer: p.peer,
+        capability: p.capability,
+        status: p.queued ? 'queued' : 'running',
+        startedAt: new Date(p.startedAt).toISOString(),
+        elapsedMs: now - p.startedAt,
+        ...(p.lastText ? { lastText: p.lastText } : {}),
+      })
+    }
+    return rows
+  }
+
+  /**
+   * 主动查询对端会话进度：发 invoke-status 帧，对端 daemon 直接答（绕开 agent 会话）。
+   * 旧版对端不认该帧 → 超时降级为固定码；peer 不在线 → peer-not-found。不抛异常、不回显路径。
+   */
+  queryStatus(target, callId, timeoutMs) {
+    if (!this.transport.knownPeers().includes(target)) {
+      return Promise.resolve({ ok: false, code: 'peer-not-found', tasks: [] })
+    }
+    const requestId = `status-${randomUUID()}`
+    const limit = Number(timeoutMs) || this.statusTimeoutMs
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.statusRequests.delete(requestId)
+        this.audit?.record('invoke-status-timeout', { peer: target, requestId })
+        resolve({ ok: false, code: 'timeout', tasks: [] })
+      }, limit)
+      timer.unref?.()
+      this.statusRequests.set(requestId, { resolve, timer })
+      void this.transport.send(target, {
+        v: 1, t: 'invoke-status', from: this.identity.id, requestId,
+        ...(callId ? { callId } : {}),
+      }).catch(() => {
+        clearTimeout(timer)
+        this.statusRequests.delete(requestId)
+        resolve({ ok: false, code: 'runtime-error', tasks: [] })
+      })
+    })
   }
 
   /** 关闭：停传输、清空待处理（等待方收到 runtime-error 避免悬挂）。 */
@@ -345,6 +421,12 @@ export class FederationDaemon {
     await this.fileTransfer?.close()
     for (const pending of this.pending.values()) pending.resolve({ ok: false, code: 'runtime-error' })
     this.pending.clear()
+    this.taskProgress.clear()
+    for (const query of this.statusRequests.values()) {
+      clearTimeout(query.timer)
+      query.resolve({ ok: false, code: 'runtime-error', tasks: [] })
+    }
+    this.statusRequests.clear()
     for (const item of this.queuedInvokes.values()) {
       clearTimeout(item.timer)
       item.resolve({ ok: false, code: 'runtime-error' })
@@ -416,6 +498,27 @@ export class FederationDaemon {
     }
     if (framed.t === 'invoke-cancel') {
       this.runningInbound.get(framed.callId)?.abort()
+      return
+    }
+    if (framed.t === 'invoke-status') {
+      // 对端 daemon 主动问进度：本机直接答，完全不惊动 agent 会话（卡死也能答）。
+      // 只回本机在途表快照，不回显任何宿主路径。
+      void this.transport.send(from, {
+        v: 1, t: 'invoke-status-resp', from: this.identity.id,
+        requestId: framed.requestId, ok: true,
+        tasks: this.statusSnapshot(framed.callId),
+        at: new Date().toISOString(),
+      }).catch(() => {})
+      return
+    }
+    if (framed.t === 'invoke-status-resp') {
+      const query = this.statusRequests.get(framed.requestId)
+      if (query === undefined) return
+      clearTimeout(query.timer)
+      this.statusRequests.delete(framed.requestId)
+      query.resolve(framed.ok
+        ? { ok: true, tasks: Array.isArray(framed.tasks) ? framed.tasks : [], at: framed.at }
+        : { ok: false, code: framed.code ?? 'runtime-error', tasks: [] })
       return
     }
     if (framed.t === 'invoke-event') {
@@ -498,6 +601,10 @@ export class FederationDaemon {
 
     const controller = new AbortController()
     this.runningInbound.set(request.callId, controller)
+    this.taskProgress.set(request.callId, {
+      direction: 'inbound', peer: from, capability: request.capability,
+      startedAt: Date.now(), lastText: '',
+    })
     try {
       // 待审批（default 模式 + 高危）：无外部审批通道时按超时默认拒绝收敛。
       // 若未来接入审批通道，可在超时前 applyApproval(decision, true) 放行。
@@ -522,6 +629,11 @@ export class FederationDaemon {
       }
       const result = await this.executor.run(request, event => {
         if (controller.signal.aborted) return // 取消后不再回传 chunk
+        // 进度旁路：采最近一段 chunk 文本（有界），供 invoke-status 查询展示。
+        if (event?.kind === 'chunk' && typeof event.text === 'string') {
+          const progress = this.taskProgress.get(request.callId)
+          if (progress) progress.lastText = event.text.slice(-200)
+        }
         reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
       }, controller.signal)
       // 回执绝对时间（2026-12-21）：失败结果的时间在 result 顶层，成功在 result.result 内；
@@ -548,6 +660,7 @@ export class FederationDaemon {
       })
     } finally {
       this.runningInbound.delete(request.callId)
+      this.taskProgress.delete(request.callId)
     }
   }
 }

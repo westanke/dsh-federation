@@ -39,7 +39,21 @@
 
 /** 固定失败码：`ok:false` 只带固定码，绝不带上游自由文本。 */
 /**
- * @typedef {('peer-not-found' | 'capability-forbidden' | 'runtime-error')} FedFailureCode
+ * @typedef {('peer-not-found' | 'capability-forbidden' | 'runtime-error' | 'timeout' | 'cancelled' | 'payload-too-large' | 'checksum-mismatch' | 'invalid-params')} FedFailureCode
+ */
+
+/**
+ * 会话进度快照：daemon 从自己的在途表汇总，不经过 agent 会话。
+ * startedAt 为 ISO 绝对时间；elapsedMs 为快照时刻已运行时长；lastText 为最近一段输出预览（有界）。
+ * @typedef {Object} FedTaskStatus
+ * @property {string} callId
+ * @property {('inbound'|'outbound')} direction
+ * @property {string} peer 对端（inbound=来源，outbound=目标）
+ * @property {string} capability
+ * @property {('running'|'queued')} status
+ * @property {string} startedAt ISO 绝对时间
+ * @property {number} elapsedMs 已运行毫秒
+ * @property {string} [lastText] 最近一段输出预览
  */
 
 /** 派活结果。 */

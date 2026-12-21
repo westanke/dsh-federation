@@ -1,10 +1,12 @@
 /**
  * 默认模型多选 + 故障回退验证（用户 2026-12-21 需求）。
  *   1. modelChain 按顺序：A 模型级失败（create 抛错 / whenIdle runtime-error / 空正文）→ 自动用 B
- *   2. 不回退：timeout / cancelled / 显式 sessionId 续接 / 单次显式 params 覆盖
- *   3. 全部失败返回最后一个错误码；只回固定码不回显路径
- *   4. 失败尝试不 emit，无重复正文
- *   5. /federation/models 端点：按 provider 分组返回；可选服务缺席时 available=false 降级
+ *   2. **同会话切换**（用户 2026-12-21 追加）：回退复用已建 agent，用 agent.model.select() 切模型，
+ *      不重新 create 新会话；create 失败（无 agent 可复用）才用同一 sessionId 重建。
+ *   3. 不回退：timeout / cancelled / 显式 sessionId 续接 / 单次显式 params 覆盖
+ *   4. 全部失败返回最后一个错误码；只回固定码不回显路径
+ *   5. 失败尝试不 emit，无重复正文
+ *   6. /federation/models 端点：按 provider 分组返回；可选服务缺席时 available=false 降级
  */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -15,6 +17,7 @@ const assistantEvent = text => ({ data: { type: 'assistant/message', message: { 
 
 /**
  * 构造一个按 model 决定行为的 mock ctx。
+ * agent 带 model.select()：切换后 whenIdle / ownEvents 按新模型决定行为（模拟内核会话投影）。
  * @param behavior Map<model, 'ok'|'create-fail'|'runtime-fail'|'timeout'|'empty'>
  */
 function makeCtx(behavior, traces) {
@@ -26,15 +29,24 @@ function makeCtx(behavior, traces) {
         traces.creates.push({ id, model, provider: options.provider, effort: options.reasoningEffort })
         const mode = behavior.get(model) ?? 'ok'
         if (mode === 'create-fail') throw new Error('model not found at /secret/host/path')
+        let current = model
+        const modeOf = () => behavior.get(current) ?? 'ok'
         return {
           id,
+          model: {
+            select(sel) {
+              traces.selects.push({ id, model: sel.model, provider: sel.provider })
+              current = sel.model
+            },
+          },
           followup() {},
           async whenIdle() {
-            if (mode === 'runtime-fail') throw new Error('provider error /secret/path')
-            if (mode === 'timeout') throw new Error('agent-timeout')
+            const m = modeOf()
+            if (m === 'runtime-fail') throw new Error('provider error /secret/path')
+            if (m === 'timeout') throw new Error('agent-timeout')
           },
           abort() {},
-          session: { ownEvents() { return mode === 'empty' ? [] : [assistantEvent('OK:' + model)] } },
+          session: { ownEvents() { return modeOf() === 'empty' ? [] : [assistantEvent('OK:' + current)] } },
         }
       },
       abort() {},
@@ -43,7 +55,7 @@ function makeCtx(behavior, traces) {
 }
 
 async function runCase(name, behavior, chain, params, expect) {
-  const traces = { creates: [] }
+  const traces = { creates: [], selects: [] }
   const exec = createAgentExecutor(makeCtx(behavior, traces), {
     provider: 'default-p', model: 'default-m', modelChain: chain,
   })
@@ -55,12 +67,22 @@ async function runCase(name, behavior, chain, params, expect) {
   assert.equal(outcome.ok, expect.ok, `${name}: ok 不符`)
   if (expect.code) assert.equal(outcome.code, expect.code, `${name}: code 不符`)
   if (expect.creates) {
-    assert.deepEqual(traces.creates.map(c => c.model), expect.creates, `${name}: 尝试顺序不符`)
+    assert.deepEqual(traces.creates.map(c => c.model), expect.creates, `${name}: 创建顺序不符`)
+  }
+  if (expect.selects) {
+    assert.deepEqual(traces.selects.map(c => c.model), expect.selects, `${name}: 模型切换顺序不符`)
   }
   if (expect.fallbackUsed === true) assert.equal(outcome.result.fallbackUsed, true, `${name}: 应标记回退`)
   if (expect.fallbackUsed === false) assert.equal(outcome.result?.fallbackUsed, undefined, `${name}: 不应标记回退`)
   if (expect.text) assert.equal(outcome.result.text, expect.text, `${name}: 结果正文不符`)
   if (expect.singleChunk !== undefined) assert.equal(chunks.length, expect.singleChunk, `${name}: emit 次数不符`)
+  // 同会话铁律：所有 create / select 的 sessionId 必须一致（不新开会话）
+  const ids = new Set([
+    ...traces.creates.map(c => c.id),
+    ...traces.selects.map(c => c.id),
+  ])
+  assert.equal(ids.size, 1, `${name}: 所有尝试应在同一会话，实际 sessionId 集合=${[...ids]}`)
+  if (expect.ok) assert.equal(outcome.result?.sameSession, true, `${name}: 回执应标 sameSession`)
   return { traces, chunks, outcome }
 }
 
@@ -71,27 +93,33 @@ async function testFallback() {
     { provider: 'p3', model: 'C' },
   ]
 
-  // A create 失败 → B 成功
+  // A create 失败（无 agent 可复用）→ 用同一 sessionId 重建 B；没有 select 记录
   await runCase('create-fail',
     new Map([['A', 'create-fail']]), chain, {},
-    { ok: true, creates: ['A', 'B'], text: 'OK:B', fallbackUsed: true, singleChunk: 1 })
+    { ok: true, creates: ['A', 'B'], selects: [], text: 'OK:B', fallbackUsed: true, singleChunk: 1 })
 
-  // A 运行时失败 → B 成功，且 B 失败 → C 成功（连续回退）
+  // A 运行时失败 → 复用 agent，select 切 B，create 只 1 次（同会话）
+  const r1 = await runCase('runtime-fail',
+    new Map([['A', 'runtime-fail']]), chain, {},
+    { ok: true, creates: ['A'], selects: ['B'], text: 'OK:B', fallbackUsed: true, singleChunk: 1 })
+  assert.deepEqual(r1.outcome.result.modelSwitches.map(s => s.model), ['B'], '应记录同会话模型切换')
+
+  // A 运行时失败 → B 也运行时失败 → C 成功；连续两次 select，create 仍只 1 次
   await runCase('chain-2-fails',
-    new Map([['A', 'runtime-fail'], ['B', 'create-fail']]), chain, {},
-    { ok: true, creates: ['A', 'B', 'C'], text: 'OK:C', fallbackUsed: true, singleChunk: 1 })
+    new Map([['A', 'runtime-fail'], ['B', 'runtime-fail']]), chain, {},
+    { ok: true, creates: ['A'], selects: ['B', 'C'], text: 'OK:C', fallbackUsed: true, singleChunk: 1 })
 
   // A 空正文 → B 成功
   await runCase('empty-body',
     new Map([['A', 'empty']]), chain, {},
-    { ok: true, creates: ['A', 'B'], text: 'OK:B' })
+    { ok: true, creates: ['A'], selects: ['B'], text: 'OK:B' })
 
   // 全部失败 → 最后一个错误码（固定码，不回显路径）
   await runCase('all-fail',
-    new Map([['A', 'runtime-fail'], ['B', 'runtime-fail'], ['C', 'create-fail']]), chain, {},
-    { ok: false, code: 'runtime-error', creates: ['A', 'B', 'C'] })
+    new Map([['A', 'runtime-fail'], ['B', 'runtime-fail'], ['C', 'runtime-fail']]), chain, {},
+    { ok: false, code: 'runtime-error', creates: ['A'], selects: ['B', 'C'] })
 
-  console.log('PASS 模型回退：create失败/运行时失败/空正文按序回退，全失败收敛固定码')
+  console.log('PASS 模型回退：create失败/运行时失败/空正文按序回退，同会话切模型不新建会话')
 }
 
 async function testNoFallback() {
@@ -103,20 +131,21 @@ async function testNoFallback() {
   // timeout 不回退（只尝试 A）
   await runCase('timeout',
     new Map([['A', 'timeout']]), chain, {},
-    { ok: false, code: 'timeout', creates: ['A'], singleChunk: 0 })
+    { ok: false, code: 'timeout', creates: ['A'], selects: [], singleChunk: 0 })
 
   // 显式 sessionId 续接：只用第 1 个候选，即使失败也不回退
-  await runCase('resume',
+  const r = await runCase('resume',
     new Map([['A', 'runtime-fail']]), chain, { sessionId: 'sess-1' },
-    { ok: false, code: 'runtime-error', creates: ['A'] })
+    { ok: false, code: 'runtime-error', creates: ['A'], selects: [] })
+  assert.equal(r.traces.creates[0].id, 'sess-1', '续接应保持原 sessionId')
 
   // 单次显式 params.model 覆盖：只用该模型，不读链
   await runCase('explicit',
     new Map([['A', 'runtime-fail']]), chain, { model: 'A' },
-    { ok: false, code: 'runtime-error', creates: ['A'], fallbackUsed: false })
+    { ok: false, code: 'runtime-error', creates: ['A'], selects: [], fallbackUsed: false })
 
   // cancelled 不回退
-  const traces = { creates: [] }
+  const traces = { creates: [], selects: [] }
   const exec = createAgentExecutor(makeCtx(new Map(), traces), { modelChain: chain })
   const outcome = await exec.run(
     { callId: 'cancel', capability: 'agent', params: { prompt: 'task' } },

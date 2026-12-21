@@ -696,6 +696,7 @@ export function apply(ctx, config = {}) {
       '# Federated peers (dsh-federation)',
       'These remote DSH agents are online and can be dispatched tasks via the federation_dispatch tool.',
       'Each line lists the peer id, name, and its self-reported environment/capabilities (os, arch, language, runtime, tools such as adb/hdc).',
+      'To check a dispatched task\'s live progress without waiting for its reply, use the federation_status tool (the remote daemon answers directly, even if its agent is stuck).',
       peers.length ? lines.join('\n') : '(no peers online)',
     ].join('\n')
   }
@@ -769,6 +770,64 @@ export function apply(ctx, config = {}) {
           return res.ok
             ? { ok: true, text: String(res.text ?? ''), ...timeFields }
             : { ok: false, code: res.code ?? 'runtime-error', ...timeFields }
+        },
+      }))
+      // 会话进度主动查询：daemon 层 pull 帧，对端 daemon 直接答，不依赖对端 agent 回话。
+      offs.push(scope.tools.register({
+        name: 'federation_status',
+        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Use the exact peer id from the "Federated peers" list.',
+        parameters: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: 'Exact peer id from the Federated peers list.' },
+            callId: { type: 'string', description: 'Optional: only return this task id; omit to list all in-flight tasks on that peer.' },
+          },
+          required: ['target'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              code: { type: 'string' },
+              at: { type: 'string' },
+              tasks: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    callId: { type: 'string' },
+                    direction: { type: 'string' },
+                    peer: { type: 'string' },
+                    capability: { type: 'string' },
+                    status: { type: 'string' },
+                    startedAt: { type: 'string' },
+                    elapsedMs: { type: 'number' },
+                    lastText: { type: 'string' },
+                  },
+                },
+              },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? (value.tasks?.length
+                ? value.tasks.map(t => `- ${t.callId} [${t.status}/${t.direction}] ${t.capability} · 已运行 ${Math.round((t.elapsedMs || 0) / 1000)}s · 起于 ${t.startedAt}${t.lastText ? ` · 输出: ${t.lastText.slice(0, 80)}` : ''}`).join('\n')
+                : '(该 peer 当前无在途任务)')
+              : `status failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          const target = typeof args?.target === 'string' ? args.target.trim() : ''
+          const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
+          if (!target) return { ok: false, code: 'invalid-params' }
+          const res = await daemon.queryStatus(target, callId || undefined)
+          return res.ok
+            ? { ok: true, tasks: res.tasks, at: res.at }
+            : { ok: false, code: res.code ?? 'runtime-error', tasks: [] }
         },
       }))
     }
@@ -905,6 +964,29 @@ export function apply(ctx, config = {}) {
           ...(q.get('status') ? { status: q.get('status') } : {}),
         })
         json(res, 200, { records, persisted: invokeStore.enabled, stats: invokeStore.stats() })
+      },
+    })
+
+    // 会话进度主动查询：GET 不带 target = 本机在途快照；POST {target, callId?} = 查对端 daemon。
+    // daemon 层 pull 帧直接答，不依赖对端 agent 回话（卡死也能看进度）。
+    const offStatus = ctx.webServer.register({
+      kind: 'exact', path: '/federation/status',
+      handler: async (req, res) => {
+        if (req.method === 'POST') {
+          try {
+            const body = await readBody(req)
+            const target = typeof body.target === 'string' ? body.target.trim() : ''
+            const callId = typeof body.callId === 'string' ? body.callId.trim() : ''
+            if (!target) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
+            json(res, 200, await daemon.queryStatus(target, callId || undefined))
+          } catch {
+            json(res, 400, { ok: false, code: 'invalid-params' })
+          }
+          return
+        }
+        const u = new URL(req.url ?? '/', 'http://localhost')
+        const callId = u.searchParams.get('callId') || undefined
+        json(res, 200, { ok: true, tasks: daemon.statusSnapshot(callId), at: new Date().toISOString() })
       },
     })
 
@@ -1175,7 +1257,7 @@ export function apply(ctx, config = {}) {
     })
 
     return () => {
-      offPeers(); offInvoke(); offCancel(); offHistory(); offBatch(); offStream(); offHealth()
+      offPeers(); offInvoke(); offCancel(); offHistory(); offStatus(); offBatch(); offStream(); offHealth()
       offAudit(); offDiagnostics(); offModel()
       offFileSend(); offFileList(); offFileDownload(); offFileCancel(); offFileRemove()
       offIroh(); offRoom(); offRoomSend(); offRoomMessages(); offRoomRooms()

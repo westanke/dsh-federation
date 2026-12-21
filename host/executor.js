@@ -15,16 +15,19 @@
  *   - params.sessionId：复用同一个 agent session id，让内核侧保留的多轮历史生效（真正的续接）；
  *   - params.context：显式的历史消息数组，拼成有界文本注入本次消息（不依赖内核是否支持续接）。
  *
-  * 模型三种粒度：
-  *   - config.provider/model/reasoningEffort：插件级默认；
-  *   - params.provider/model/reasoningEffort：单次派活覆盖（本次生效，不改全局）；
-  *   - 都不填：用宿主默认（provider 缺省 deepseek-official，model 不指定）。
-  *   - config.modelChain（有序数组）：按序回退 —— 第 1 个主模型不可用时自动用下一个。
-  *
+ * 模型三种粒度：
+ *   - config.provider/model/reasoningEffort：插件级默认；
+ *   - params.provider/model/reasoningEffort：单次派活覆盖（本次生效，不改全局）；
+ *   - 都不填：用宿主默认（provider 缺省 deepseek-official，model 不指定）。
+ *   - config.modelChain（有序数组）：按序回退 —— 第 1 个主模型不可用时自动用下一个。
+ *
  * 回退语义（用户 2026-12-21 定）：
  *   - 候选来源优先级：单次显式 params.provider/model > config.modelChain > 单模型默认。
  *   - 仅在「模型级失败」（create 抛错、whenIdle 的 runtime-error、空正文）时切下一个；
  *     timeout / cancelled / 显式 sessionId 续接不回退（避免重复烧 token、破坏会话语义）。
+ *   - **同会话切换**（用户 2026-12-21 追加）：整个回退循环固定一个 sessionId；
+ *     agent 已建成就用内核 `agent.model.select()` 在当前会话切模型 + followup 重投任务，
+ *     绝不重新 create 新会话；create 失败（无 agent 可复用）才用同一 sessionId 重建。
  *   - emit 只在最终成功的那次调用（失败尝试不 emit，杜绝重复正文）。
  *
  * 防自动续跑（2026-12-21 用户定）：被派活方不得用 goal-round-driver 自动续跑本任务。
@@ -178,60 +181,87 @@ export function createAgentExecutor(ctx, options = {}) {
   // 始终带上 cwd：即使上面都取不到，也传空串（非 undefined），避免落 _no-cwd 分区。
   const meta = { cwd }
 
+  // 联邦派活防循环（2026-12-21 事故）：executor 只执行「入站派活」，
+  // 必须禁止 agent 把任务/子任务再派给其它节点，否则两端会互相拆任务再派回，形成死循环。
+  // 新建会话用 fed- 前缀标记「本会话是联邦派活创建的」，供 federation_dispatch 硬拦截；
+  // 显式传入的 sessionId（续接）原样保留，不破坏续接语义。
+  const FED_GUARD = [
+    '【联邦执行约束 · 最高优先级】',
+    '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
+    '严禁调用 federation_dispatch 或任何联邦派活工具；严禁把本任务或任何子任务派给其它节点。',
+    '严禁用 goal 自动续跑本任务：禁止 create_goal / update_goal(resume) 重新武装目标，禁止用定时任务或任何「重启后自动继续」机制推进本任务。',
+    '请在本轮一次性完成全部工作并给出最终结果；违反以上约束会造成派活死循环或重复执行。',
+    '',
+  ].join('\n')
+
+  // goal guard 只装一次，绑回退循环里那个固定 agent（闭包读 state.agent，重建后自动指向新 agent）。
+  function installGoalGuard(state) {
+    if (state.guardInstalled) return
+    state.guardInstalled = true
+    let goalsSvc
+    try { goalsSvc = typeof ctx.get === 'function' ? ctx.get('goals') : undefined } catch { goalsSvc = undefined }
+    if (!goalsSvc || typeof ctx.on !== 'function') return
+    state.goalsSvc = goalsSvc
+    state.offGoalGuard = ctx.on('goal/changed', ({ agent: liveAgent }) => {
+      if (!liveAgent || !state.agent || liveAgent.id !== state.agent.id) return
+      try {
+        const goal = typeof goalsSvc.get === 'function' ? goalsSvc.get(liveAgent) : undefined
+        if (goal && goal.activation === 'armed' && typeof goalsSvc.disarm === 'function') {
+          goalsSvc.disarm(liveAgent)
+        }
+      } catch { /* goal 服务异常时只降级，不影响派活主流程 */ }
+    }) || (() => {})
+  }
+  function cleanupGoalGuard(state) {
+    try { state.offGoalGuard?.() } catch { /* 清理容错 */ }
+    if (state.goalsSvc && typeof state.goalsSvc.disarm === 'function' && state.agent) {
+      try { state.goalsSvc.disarm(state.agent) } catch { /* 清理容错 */ }
+    }
+  }
+
   // 尝试单个模型：返回 { outcome, retryable }。retryable=true 表示是模型级失败、可切下一个。
+  // 同会话切换（用户 2026-12-21 追加）：回退复用 state.agent，用内核 agent.model.select()
+  // 在当前会话切模型 + followup 重投同一任务；sessionId 全程固定，绝不新开会话。
   // 不在此处 emit：由 run 的成功分支统一 emit，避免失败重试留下重复正文。
-  async function attempt(selection, { prompt, contextText, resumeSessionId, signal }) {
+  async function attempt(selection, state, { prompt, contextText, signal }) {
     const { provider, model, reasoningEffort } = selection
-    const agentOptions = {
+    const modelSelection = {
       provider,
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     }
-    // 联邦派活防循环（2026-12-21 事故）：executor 只执行「入站派活」，
-    // 必须禁止 agent 把任务/子任务再派给其它节点，否则两端会互相拆任务再派回，形成死循环。
-    // 新建会话用 fed- 前缀标记「本会话是联邦派活创建的」，供 federation_dispatch 硬拦截；
-    // 显式传入的 sessionId（续接）原样保留，不破坏续接语义。
-    const sessionId = resumeSessionId || `fed-${crypto.randomUUID()}`
-    const FED_GUARD = [
-      '【联邦执行约束 · 最高优先级】',
-      '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
-      '严禁调用 federation_dispatch 或任何联邦派活工具；严禁把本任务或任何子任务派给其它节点。',
-      '严禁用 goal 自动续跑本任务：禁止 create_goal / update_goal(resume) 重新武装目标，禁止用定时任务或任何「重启后自动继续」机制推进本任务。',
-      '请在本轮一次性完成全部工作并给出最终结果；违反以上约束会造成派活死循环或重复执行。',
-      '',
-    ].join('\n')
     const messageText = FED_GUARD + (contextText
       ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
       : prompt)
 
-    let agent
-    try {
-      agent = await ctx.agentLoop.create(sessionId, agentOptions, meta)
-    } catch {
-      return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
-    }
-
-    // 防自动续跑执行层硬兜底：被派活 agent 若在任务里 create_goal（会自动 arm），
-    // 内核 goal-round-driver 会在本轮 idle 后自动续跑，造成会话重建/重复执行/死循环。
-    // 这里订阅 goal/changed，一旦该 agent 的 goal 被 arm 就立刻 disarm，掐断续跑。
-    // goals 不是 baseline 服务：用 ctx.get 安全取，缺席则降级为仅提示词约束。
-    let offGoalGuard = () => {}
-    let goalsSvc
-    try { goalsSvc = typeof ctx.get === 'function' ? ctx.get('goals') : undefined } catch { goalsSvc = undefined }
-    if (goalsSvc && typeof ctx.on === 'function') {
-      // 用事件里给的 live agent 做 get/disarm（goal 服务要求 ctx.agents 的 live 实例），
-      // 并用 id 比较而非对象引用（create 返回的可能是包装对象，引用未必相等）。
-      offGoalGuard = ctx.on('goal/changed', ({ agent: liveAgent }) => {
-        if (!liveAgent || liveAgent.id !== agent.id) return
+    // 回退轮：agent 已建成 → 在当前会话切模型，不重新 create。
+    if (state.agent) {
+      if (typeof state.agent.model?.select === 'function') {
         try {
-          const goal = typeof goalsSvc.get === 'function' ? goalsSvc.get(liveAgent) : undefined
-          if (goal && goal.activation === 'armed' && typeof goalsSvc.disarm === 'function') {
-            goalsSvc.disarm(liveAgent)
-          }
-        } catch { /* goal 服务异常时只降级，不影响派活主流程 */ }
-      }) || (() => {})
+          state.agent.model.select(modelSelection)
+          state.switches.push({ ...modelSelection })
+        } catch {
+          // select 失败（老内核/投影不可用）→ 降级为同一 sessionId 重建 agent。
+          state.agent = null
+          state.degradedSelect = true
+        }
+      } else {
+        state.agent = null
+        state.degradedSelect = true
+      }
     }
 
+    // 首轮 / 降级 / create 失败重建：用同一个 sessionId 建 agent，绝不新开会话。
+    if (!state.agent) {
+      try {
+        state.agent = await ctx.agentLoop.create(state.sessionId, modelSelection, meta)
+      } catch {
+        return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
+      }
+      installGoalGuard(state)
+    }
+
+    const agent = state.agent
     try {
       const userMessage = {
         id: crypto.randomUUID(),
@@ -275,12 +305,6 @@ export function createAgentExecutor(ctx, options = {}) {
         : err?.message === 'agent-cancelled' ? 'cancelled' : 'runtime-error'
       // 只有 runtime-error（模型调用失败）可回退；timeout/cancelled 不回退。
       return { outcome: { ok: false, code }, retryable: code === 'runtime-error' }
-    } finally {
-      // 本轮结束务必摘掉 goal 监听 + 兜底 disarm，防止 agent create_goal 后残留 armed 被续跑。
-      try { offGoalGuard() } catch { /* 清理容错 */ }
-      if (goalsSvc && typeof goalsSvc.disarm === 'function') {
-        try { goalsSvc.disarm(agent) } catch { /* 清理容错 */ }
-      }
     }
   }
 
@@ -348,41 +372,62 @@ export function createAgentExecutor(ctx, options = {}) {
       if (resumeSessionId) candidates = candidates.slice(0, 1)
 
       const contextText = buildContextText(params.context)
-      let lastOutcome = { ok: false, code: 'runtime-error' }
-      for (let i = 0; i < candidates.length; i++) {
-        if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
-        const selection = candidates[i]
-        const { outcome, retryable } = await attempt(selection, {
-          prompt, contextText, resumeSessionId, signal,
-        })
-        lastOutcome = outcome
-        if (outcome.ok) {
-          // 只在成功时 emit 正文（失败尝试不 emit，避免重复内容）。
-          const text = outcome.result.text
-          const chunkSize = 240
-          for (let j = 0; j < text.length; j += chunkSize) {
-            if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
-            emit({ kind: 'chunk', text: text.slice(j, j + chunkSize) })
-          }
-          return stamp({
-            ok: true,
-            result: {
-              text,
-              sessionId: outcome.result.sessionId,
-              empty: false,
-              capabilities,
-              model: selection.model || null,
-              provider: selection.provider,
-              reasoningEffort: selection.reasoningEffort || null,
-              contextChars: contextText.length,
-              resumed: !!resumeSessionId,
-              ...(i > 0 ? { fallbackUsed: true, attemptedModels: candidates.slice(0, i + 1).map(c => `${c.provider}/${c.model}`) } : {}),
-            },
-          })
-        }
-        if (!retryable || i === candidates.length - 1) break
+      // 整个回退循环固定一个 sessionId：无论切几次模型都在同一会话，绝不 new 一个新会话执行。
+      const state = {
+        sessionId: resumeSessionId || `fed-${crypto.randomUUID()}`,
+        agent: null,
+        switches: [],
+        degradedSelect: false,
+        guardInstalled: false,
+        offGoalGuard: null,
+        goalsSvc: null,
       }
-      return stamp(lastOutcome)
+      let lastOutcome = { ok: false, code: 'runtime-error' }
+      try {
+        for (let i = 0; i < candidates.length; i++) {
+          if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
+          const selection = candidates[i]
+          const { outcome, retryable } = await attempt(selection, state, {
+            prompt, contextText, signal,
+          })
+          lastOutcome = outcome
+          if (outcome.ok) {
+            // 只在成功时 emit 正文（失败尝试不 emit，避免重复内容）。
+            const text = outcome.result.text
+            const chunkSize = 240
+            for (let j = 0; j < text.length; j += chunkSize) {
+              if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
+              emit({ kind: 'chunk', text: text.slice(j, j + chunkSize) })
+            }
+            return stamp({
+              ok: true,
+              result: {
+                text,
+                sessionId: outcome.result.sessionId,
+                empty: false,
+                capabilities,
+                model: selection.model || null,
+                provider: selection.provider,
+                reasoningEffort: selection.reasoningEffort || null,
+                contextChars: contextText.length,
+                resumed: !!resumeSessionId,
+                sameSession: true,
+                ...(i > 0 ? {
+                  fallbackUsed: true,
+                  attemptedModels: candidates.slice(0, i + 1).map(c => `${c.provider}/${c.model}`),
+                } : {}),
+                ...(state.switches.length ? { modelSwitches: state.switches } : {}),
+                ...(state.degradedSelect ? { degradedSelect: true } : {}),
+              },
+            })
+          }
+          if (!retryable || i === candidates.length - 1) break
+        }
+        return stamp(lastOutcome)
+      } finally {
+        // 本轮结束务必摘掉 goal 监听 + 兜底 disarm，防止 agent create_goal 后残留 armed 被续跑。
+        cleanupGoalGuard(state)
+      }
     },
   }
 }

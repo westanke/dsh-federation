@@ -182,6 +182,9 @@ test/*.mjs               ← e2e（17 套）
 - `被派活方不许自动续跑` — 派活会话（`fed-` 前缀）若被 agent 擅自 `create_goal`（内核默认 arm），`dsh-goal-round-driver` 在本轮 idle 后自动续跑 → 反复执行/重建会话/拆任务再派回死循环。0.0.15 只拦了工具层二次转派；0.0.16 加两层：FED_GUARD 明禁 create_goal/resume/定时续跑，执行层订阅 `goal/changed` 对派活会话 armed goal 立即 `disarm`（`ctx.get('goals')` 安全取、事件 live agent + id 比较、末轮兜底）。回归 `test/receipt-time.mjs`。
 - `回执要绝对时间别只给耗时` — 派活结果此前只给 `durationMs`，用户要「开始/完成」时间点。0.0.16 起 executor 成功/失败都带 `startedAt`/`endedAt`（ISO）+ `startedAtText`/`endedAtText`（可读）+ `durationMs`；`invoke-done` 帧透传（成功在 result、失败在帧顶层），工具 schema/render 与 REST 同步带。改 wire 字段已同步 transport typedef + DETAIL 双语。回归 `test/receipt-time.mjs`。
 
+- `会话进度只能等回执，卡住就两眼一抹黑` — federation 原是单向 push（只回 `invoke-event`/`invoke-done`），对端 agent 卡死时派活方只见 `pending`。0.0.17 加 `invoke-status`/`invoke-status-resp` daemon 层 pull 帧：对端 daemon **从在途表直接答**，绕开 agent 会话。`taskProgress` 旁路表 + `statusSnapshot()` + `queryStatus(target,callId,timeoutMs)`，快照带绝对时间 `startedAt`/`elapsedMs`、不回显路径；能力位 `status-v1` 只增不撤。入口：`federation_status` 工具 / REST `/federation/status` / CLI `progress`。旧版对端不认帧 → `timeout`，peer 离线 → `peer-not-found`。回归 `test/status.mjs`。
+- `模型回退别新开会话` — `modelChain` 回退原实现每个候选都 `create(sessionId=fed-UUID)`，模型执行力不行时切下一个等于新开派活会话。0.0.17 改为整个回退循环固定 sessionId：agent 已建成用内核 `agent.model.select({provider,model,reasoningEffort})` 在当前会话切模型 + `followup` 重投，不重新 create（内核自动插 `[model changed: …]`、历史连续）；create 失败才用同一 sessionId 重建，老内核无 select 降级重建标 `degradedSelect`。goal guard 提到 run 层只装一次（闭包读 state.agent）。回执带 `sameSession:true`/`modelSwitches:[…]`。回归 `test/model-fallback.mjs`（断言 create 1 次 / select 记录 / sessionId 一致）。
+
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
 ---

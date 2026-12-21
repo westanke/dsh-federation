@@ -82,3 +82,11 @@ executor 的 `extractAssistantText` 从 `agent.session.ownEvents()` 提取 assis
 
 派活结果此前只给 `durationMs`（耗时），用户要「什么时候开始、什么时候完成」的绝对时间点。0.0.16 起 executor 成功/失败结果都带 `startedAt`/`endedAt`（ISO 8601，如 `2026-12-21T13:40:03.066Z`）+ `startedAtText`/`endedAtText`（本地可读 `YYYY-MM-DD HH:mm:ss`）+ `durationMs`；经 `invoke-done` 帧（成功在 `result` 内、失败在帧顶层）透传，`federation_dispatch` 工具 output schema 增字段、render 文本写「[派活回执] 开始于 … 完成于 …」。上层 `/federation/invoke` 与 REST 同样带。回归 `test/receipt-time.mjs`。
 
+### 会话进度只能等回执，卡住就两眼一抹黑
+
+federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-done`，没有「你问我答」的查询帧。对端 agent 卡死/不回话时，派活方只能看 `pending` 挂着，看不到它内部跑到哪。0.0.17 新增 `invoke-status` / `invoke-status-resp` 帧（daemon 层 pull）：派活方 daemon 主动问，对端 daemon **直接从自己的在途表答**，完全不惊动 agent 会话——卡死也能答。daemon 加 `taskProgress` 旁路表（inbound/outbound/queued 三态 + 最近 chunk 预览，完成/取消/关闭即清理）、`statusSnapshot()`、`queryStatus(target, callId, timeoutMs)`；快照带 ISO 绝对时间 `startedAt` + `elapsedMs`，不回显宿主路径。能力位加 `status-v1`（只增不撤）。入口：`federation_status` 工具、REST `/federation/status`（GET 本机快照 / POST 查对端）、CLI `progress [TARGET [CALLID]]`。兼容：旧版对端不认该帧 → 超时降级固定码 `timeout`，peer 离线 → `peer-not-found`。回归 `test/status.mjs`。
+
+### 模型回退要同会话切模型，别新开会话
+
+`modelChain` 回退原实现每个候选都 `agentLoop.create(sessionId = fed-UUID)`——没有显式 sessionId 时每次回退都生成新 UUID，模型执行力不行时切下一个等于新开一个派活会话，用户在对端看不到同一会话的延续。内核其实有正统 API：`agent.model.select({provider,model,reasoningEffort})`（`@deepseek-ai/dsh-agent` 的 `AgentModel.select`，会话投影 `model/selection` 持久化，`installModelSelection` 自动插 `[model changed: …]` 提示；内核 `selectModel` 命令也走这条）。0.0.17 改为：整个回退循环固定一个 sessionId；agent 已建成就 `select` 切模型 + `followup` 重投同一任务，不重新 create；create 失败（无 agent 可复用）才用同一 sessionId 重建；老内核无 `select` 时降级重建并标 `degradedSelect`。goal guard 提到 run 层只装一次（闭包读 state.agent，重建后自动指向新 agent）。回执增 `sameSession: true`、`modelSwitches:[…]`。回退语义不变（仅模型级失败回退、timeout/cancelled/续接/单次覆盖不回退、失败不 emit、固定码不回显路径）。回归 `test/model-fallback.mjs` 强制断言 create 只 1 次、select 记录、全程 sessionId 一致。
+

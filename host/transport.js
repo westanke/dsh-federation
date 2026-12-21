@@ -23,6 +23,7 @@
 
 /** @typedef {import('./types.js').FedInvokeEvent} FedInvokeEvent */
 /** @typedef {import('./types.js').FedFailureCode} FedFailureCode */
+/** @typedef {import('./types.js').FedTaskStatus} FedTaskStatus */
 
 /**
  * 跨实例信封（一行 NDJSON）。`from` 由接收端按传输层身份覆盖，不信任帧内自报，
@@ -34,6 +35,8 @@
  *   { v: number; t: 'invoke-event'; from: string; callId: string; event: FedInvokeEvent } |
  *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown; startedAt?: string; startedAtText?: string; endedAt?: string; endedAtText?: string; durationMs?: number; transportFallback?: {from: string; to: string; reason: string} } |
  *   { v: number; t: 'invoke-cancel'; from: string; callId: string } |
+ *   { v: number; t: 'invoke-status'; from: string; requestId: string; callId?: string } |
+ *   { v: number; t: 'invoke-status-resp'; from: string; requestId: string; ok: boolean; tasks?: FedTaskStatus[]; code?: FedFailureCode; at?: string } |
  *   { v: number; t: 'file-offer'; from: string; target: string; transferId: string; name: string; size: number; sha256: string; chunks: number; mime?: string } |
  *   { v: number; t: 'file-chunk'; from: string; target: string; transferId: string; seq: number; data: string } |
  *   { v: number; t: 'file-done'; from: string; target: string; transferId: string; ok: boolean; code?: string; name?: string; size?: number } |
