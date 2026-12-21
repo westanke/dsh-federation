@@ -62,7 +62,11 @@ jobs:
           cd "$WORK/mirror.git"
           : "${MIRROR_PAT:?仓库 secret MIRROR_PAT 未配置（需带 repo + workflow scope 的 PAT）}"
           git remote set-url --push origin "https://x-access-token:${MIRROR_PAT}@github.com/${GITHUB_REPOSITORY}.git"
-          git push --mirror origin
+          # 排除 GitHub 保留的 PR 隐藏 ref（refs/pull/* 会被 GitHub 拒绝：deny updating a hidden ref）。
+          # 只同步分支与 tag；用 refspec 显式推送，删除面通过 --prune 处理。
+          git push --prune origin \
+            'refs/heads/*:refs/heads/*' \
+            'refs/tags/*:refs/tags/*'
           echo "✅ 镜像完成（源：${SRC_LABEL}）"
 
   releases:
