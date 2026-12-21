@@ -11,3 +11,6 @@ var/
 /private/
 
 artifacts/
+
+__pycache__/
+*.pyc
