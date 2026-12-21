@@ -1,6 +1,6 @@
 {
   "name": "dsh-federation",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "private": false,
   "type": "module",
   "description": "Self-contained DSH plugin: federation dispatch, messaging and file transfer across DSH servers",
@@ -44,7 +44,8 @@
     "dsh": ">=0.3.0-rc.1 <0.4.0"
   },
   "scripts": {
-    "test": "for t in test/*.mjs; do node \"$t\" || exit 1; done"
+    "test": "for t in test/*.mjs; do node \"$t\" || exit 1; done",
+    "check": "for f in index.js client.js cli.mjs host/*.js; do node --check \"$f\" || exit 1; done && npm test && npm pack --dry-run"
   },
   "dsh": {
     "bundle": {

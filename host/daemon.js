@@ -29,6 +29,9 @@
  * - 房间消息只投递给本机订阅者（由桥推给手机），不回显给发送方以外的房间。
  */
 import { decodeFedEnvelope, encodeFedEnvelope } from './transport.js'
+import { IdempotencyStore } from './idempotency.js'
+import { capabilitySupported, ADVERTISED_CAPABILITIES } from './capabilities.js'
+import { decide, applyApproval, normalizeMode } from './permission.js'
 
 /** @typedef {import('./types.js').FedInvokeRequest} FedInvokeRequest */
 /** @typedef {import('./types.js').FedInvokeEvent} FedInvokeEvent */
@@ -110,6 +113,20 @@ export class FederationDaemon {
     this.seenInbound = new Map()
     this.seenInboundMax = Number(options.seenInboundMax) || 4096
     this.seenInboundTtlMs = Number(options.seenInboundTtlMs) || 10 * 60 * 1000
+    /** 幂等键存储：dir 留空走纯内存（承接旧 seenInbound 语义），配置即持久化、失败也落表。 */
+    this.idem = new IdempotencyStore({
+      dir: options.idempotencyDir || '',
+      maxLines: Number(options.idempotencyMaxLines) || Number(options.seenInboundMax) || 1000,
+      ttlMs: Number(options.idempotencyTtlMs) || Number(options.seenInboundTtlMs) || 10 * 60 * 1000,
+      logger: options.logger,
+    })
+    /** 版本化能力位：hello 上报 agent-v1/file-v1/room-v1/echo-v1（只增不撤）。 */
+    this.advertisedCapabilities = ADVERTISED_CAPABILITIES
+    /** 运行时权限：默认 default（高危需审批+超时拒绝）；peerPermissions 派生高危授权。 */
+    this.permissionMode = normalizeMode(options.permissionMode)
+    this.peerPermissions = (options.peerPermissions && typeof options.peerPermissions === 'object')
+      ? options.peerPermissions : {}
+    this.approvalTimeoutMs = Number(options.approvalTimeoutMs) || 30000
     /** 房间消息订阅者（桥把消息推给手机客户端）。 */
     this.roomListeners = new Set()
     this.roomSequence = 0
@@ -135,7 +152,7 @@ export class FederationDaemon {
     this.started = true
     const hello = {
       v: 1, t: 'hello', from: this.identity.id,
-      name: this.identity.name, capabilities: this.identity.capabilities ?? [],
+      name: this.identity.name, capabilities: this.advertisedCapabilities,
       ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
     }
     await this.transport.broadcast(hello)
@@ -167,7 +184,7 @@ export class FederationDaemon {
   isCapabilityAllowed(peerId, capability) {
     const list = this.peerCapabilities[peerId]
     if (list === undefined) return true
-    return Array.isArray(list) && list.includes(capability)
+    return Array.isArray(list) && capabilitySupported(list, capability)
   }
 
   /** 订阅对端发来的房间消息；返回取消函数。 */
@@ -215,6 +232,14 @@ export class FederationDaemon {
       })
       return { ok: false, code: 'capability-forbidden' }
     }
+    // 版本化能力位：对端 hello 宣告的 capabilities 不含所派能力/版本则拒绝（peerCaps 缺失时放行，兼容未 hello 完的老 peer）。
+    const peerCaps = this.peerTable.get(request.target)?.capabilities
+    if (Array.isArray(peerCaps) && !capabilitySupported(peerCaps, request.capability)) {
+      this.audit?.record('invoke-denied-capability', {
+        peer: request.target, callId, reason: `unsupported:${request.capability}`,
+      })
+      return { ok: false, code: 'capability-forbidden' }
+    }
     if (this.pending.has(callId) || this.queuedInvokes.has(callId)) {
       return { ok: false, code: 'runtime-error' }
     }
@@ -243,6 +268,7 @@ export class FederationDaemon {
     const envelope = {
       v: 1, t: 'invoke', from: this.identity.id,
       callId, capability: request.capability,
+      ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
       ...(request.params === undefined ? {} : { params: request.params }),
     }
     void this.transport.send(request.target, envelope).catch(() => {
@@ -256,11 +282,21 @@ export class FederationDaemon {
       const timer = setTimeout(() => {
         this.queuedInvokes.delete(callId)
         this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'offline-queue' })
-        resolve({ ok: false, code: 'timeout', queued: true })
+        resolve({
+          ok: false, code: 'timeout', queued: true,
+          // 回落可解释：直连发送失败（对端离线）→ 退回离线队列，超时未 flush。
+          transportFallback: { from: 'direct', to: 'offline-queue', reason: 'peer-offline' },
+        })
       }, this.invokeTimeoutMs)
       this.queuedInvokes.set(callId, {
         target: request.target, request, emit,
-        resolve: value => { clearTimeout(timer); resolve(value) },
+        resolve: value => {
+          clearTimeout(timer)
+          // 上线 flush 后成功发出：结果带「曾回退到队列」的标记（固定码，无路径）。
+          resolve(value && typeof value === 'object'
+            ? { ...value, transportFallback: { from: 'direct', to: 'offline-queue', reason: 'peer-offline' } }
+            : value)
+        },
         timer, queuedAt: Date.now(),
       })
     })
@@ -318,7 +354,7 @@ export class FederationDaemon {
     this.runningInbound.clear()
     this.peerTable.clear()
     this.peerLastSeen.clear()
-    this.seenInbound.clear()
+    this.idem?.close()
     await this.transport.close()
     this.started = false
   }
@@ -351,7 +387,7 @@ export class FederationDaemon {
       if (isNew) {
         await this.transport.send(from, {
           v: 1, t: 'hello', from: this.identity.id,
-          name: this.identity.name, capabilities: this.identity.capabilities ?? [],
+          name: this.identity.name, capabilities: this.advertisedCapabilities,
           ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
         })
       }
@@ -373,6 +409,7 @@ export class FederationDaemon {
       await this.onInvoke(from, {
         callId: framed.callId, target: this.identity.id,
         capability: framed.capability,
+        ...(framed.idempotencyKey ? { idempotencyKey: framed.idempotencyKey } : {}),
         ...(framed.params === undefined ? {} : { params: framed.params }),
       })
       return
@@ -401,33 +438,87 @@ export class FederationDaemon {
 
   /** 入站派活：去重 → 执行 → 流式回传 → done。任何异常都收敛成固定码。 */
   async onInvoke(from, request) {
+    const reply = (envelope) => { void this.transport.send(from, envelope).catch(() => {}) }
+    const done = (ok, payload) => reply({
+      v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId, ok,
+      ...(payload ?? {}),
+    })
     if (!this.isPeerAllowed(from) || !this.isCapabilityAllowed(from, request.capability)) {
       this.audit?.record(this.isPeerAllowed(from)
         ? 'invoke-denied-capability' : 'invoke-denied-peer',
       { peer: from, callId: request.callId, reason: request.capability })
-      void this.transport.send(from, {
-        v: 1, t: 'invoke-done', from: this.identity.id,
-        callId: request.callId, ok: false, code: 'capability-forbidden',
-      }).catch(() => {})
+      done(false, { code: 'capability-forbidden' })
       return
     }
-    const now = Date.now()
-    if (this.seenInbound.has(request.callId)) return
-    this.seenInbound.set(request.callId, now)
-    // 有界化：超过上限或 TTL 的旧 callId 清掉，避免长跑进程内存无界增长。
-    for (const [id, ts] of this.seenInbound) {
-      if (now - ts > this.seenInboundTtlMs || this.seenInbound.size > this.seenInboundMax) {
-        this.seenInbound.delete(id)
-      }
+
+    // 版本化能力位：拒绝对端派本机从未宣告的能力/版本。
+    if (!capabilitySupported(this.advertisedCapabilities, request.capability)) {
+      this.audit?.record('invoke-denied-capability', {
+        peer: from, callId: request.callId, reason: `unsupported:${request.capability}`,
+      })
+      done(false, { code: 'capability-forbidden' })
+      return
     }
-    const reply = (envelope) => { void this.transport.send(from, envelope).catch(() => {}) }
+
+    // 幂等键：合法化后先查结算记录，命中直接重放上次结果（含失败），不再执行。
+    const key = String(request.idempotencyKey || request.callId || '')
+      .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128)
+    const replay = key ? this.idem.check(key) : null
+    if (replay) {
+      this.audit?.record('invoke-idempotent-replay', { peer: from, callId: request.callId, key })
+      done(replay.ok, replay.ok
+        ? (replay.result === undefined ? {} : { result: replay.result })
+        : { code: replay.code })
+      return
+    }
+    if (key && !this.idem.begin(key)) return // 仅剩 inflight 重复，静默丢弃（同旧去重语义）
+
+    // 运行时权限：高危能力按模式判定；default 待审批按超时默认拒绝收敛，无人值守不永久挂起。
+    const peerHighRisk = this.peerPermissions[from]?.highRiskGranted === true
+    const decision = decide({
+      mode: this.permissionMode, capability: request.capability,
+      peerGranted: peerHighRisk, approvalTimeoutMs: this.approvalTimeoutMs, now: Date.now(),
+    })
+    if (!decision.allowed && !decision.needsApproval) {
+      this.audit?.record('invoke-denied-capability', {
+        peer: from, callId: request.callId, reason: decision.reason,
+      })
+      done(false, { code: 'capability-forbidden' })
+      if (key) this.idem.settle(key, { ok: false, code: 'capability-forbidden' })
+      return
+    }
+
     const controller = new AbortController()
     this.runningInbound.set(request.callId, controller)
     try {
+      // 待审批（default 模式 + 高危）：无外部审批通道时按超时默认拒绝收敛。
+      // 若未来接入审批通道，可在超时前 applyApproval(decision, true) 放行。
+      if (decision.needsApproval) {
+        this.audit?.record('invoke-awaiting-approval', {
+          peer: from, callId: request.callId, key, timeoutMs: decision.timeoutMs,
+        })
+        const approved = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(false), decision.timeoutMs)
+          timer.unref?.()
+          if (typeof controller.signal?.addEventListener === 'function') {
+            controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(false) }, { once: true })
+          }
+        })
+        const verdict = applyApproval(decision, approved)
+        if (!verdict.allowed) {
+          this.audit?.record('invoke-approval-timeout', { peer: from, callId: request.callId, key })
+          done(false, { code: 'capability-forbidden' })
+          if (key) this.idem.settle(key, { ok: false, code: 'capability-forbidden' })
+          return
+        }
+      }
       const result = await this.executor.run(request, event => {
         if (controller.signal.aborted) return // 取消后不再回传 chunk
         reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
       }, controller.signal)
+      if (key) this.idem.settle(key, result.ok
+        ? { ok: true, result: result.result }
+        : { ok: false, code: result.code })
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: result.ok,
@@ -436,6 +527,7 @@ export class FederationDaemon {
           : { code: result.code }),
       })
     } catch {
+      if (key) this.idem.settle(key, { ok: false, code: 'runtime-error' })
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: false, code: 'runtime-error',

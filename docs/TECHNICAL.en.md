@@ -24,6 +24,12 @@ Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change
     modelChain: []          # ordered fallback chain [{provider,model,reasoningEffort?}]; first model, next used automatically on failure; empty = single model / host default
     cwd: ''
     timeoutMs: 90000
+    idempotencyDir: ''      # idem-key persistence dir; empty=memory-only; non-empty=JSONL (borrowed from ds-harness-remote, failures also recorded)
+    idempotencyMaxLines: 1000
+    idempotencyTtlMs: 600000
+    permissionMode: default # default|auto|full-access|bypass; default = high-risk needs approval + timeout-reject
+    peerPermissions: {}     # per-peer high-risk grant {peerId:{highRiskGranted:true}}
+    approvalTimeoutMs: 30000 # approval timeout; expires to default-reject (unattended never hangs)
     invokeStoreDir: ''      # dispatch history: directory = JSONL on disk; empty = memory only
     invokeMaxLines: 1000
     auditLogDir: ''         # audit: directory = persisted; empty = disabled
@@ -140,6 +146,9 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 | assembly | `index.js` | apply: start daemon/transport/executor, register REST + `systemPrompt.section` (peer roster) + `federation_dispatch` tool, clean up via `ctx.effect` |
 | executor | `host/executor.js` | run real agents via `ctx.agentLoop`, no bridge facilities |
 | daemon | `host/daemon.js` | state machine: hello/peers/invoke/room, bounded inbound dedup + fixed codes |
+| idempotency | `host/idempotency.js` | `idempotencyKey` dedup for inbound invoke; success AND failure persisted, JSONL (borrowed from ds-harness-remote) |
+| versioned capabilities | `host/capabilities.js` | `<capability>-vN` tokens (agent-v1/file-v1...) only add, never rename; hello advertise + pre-dispatch negotiation, bare names backward-compatible |
+| runtime permissions | `host/permission.js` | default/auto/full-access/bypass tiers; high-risk gate; default awaits approval with timeout-reject (unattended never hangs) |
 | environment | `host/environment.js` | collect os/arch/language/runtime + available tool names (adb/hdc etc.), reported in hello; no IP/token/path collected |
 | transport | `host/local-transport.js` / `host/transport.js` | real TCP + NDJSON codec |
 | iroh tunnel | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve subprocess + ticket pairing + local forwarding |
@@ -172,7 +181,9 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Peers in prompt + `@` dispatch** (`test/member-environment.mjs`): environment collection limited to os/arch/language/runtime + tool names (no IP/path/hostname), hello-reported env stored on peer and exposed via `/federation/peers`, `systemPrompt.section` (peer roster) + `federation_dispatch` tool registration, client `@` source (candidates/serialize/matchEnter source assertions).
 - **Hard-inject rollback fix** (local issue record, `test/member-environment.mjs` + `test/entry-slot.mjs`): 0.0.9 put non-baseline `inputTriggers` in static inject, so on DSH 0.3.0-rc.3 the whole package failed to activate and rolled back to 0.0.7. Now client uses `inject:['slots']` + `ctx.inject(['inputTriggers'], …)`, Host uses `ctx.inject(['systemPrompt','tools'], …)` for dynamic waiting; assertions check static inject excludes inputTriggers and no optional-chain access to undeclared inject. Verified running version 0.3.0-rc.3 and no inputTriggers in the Client service catalog (`cordis_inspect`).
 - **Default-model multi-select + fallback** (`test/model-fallback.mjs`, issue recorded locally because the Gitee token is expired): A's `create` throw / `whenIdle` runtime-error / empty body falls back in `modelChain` order to B; timeout / cancelled / explicit sessionId resume / explicit params override do not fall back; total failure returns a fixed code, failed attempts emit nothing; `/federation/models` groups by provider and returns `available=false` on absence; config echoes modelChain with whitelist validation. The model catalog uses the optional `ctx.get('modelController')` (falls back to `llm`), not static inject. Data source `ModelCatalog.groups` verified via `cordis_inspect` (0.3.0-rc.3).
-- **Full suite**: 23 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, entry-slot, file-transfer, git-rendezvous, hardening, iroh, iroh-download, iroh-fullmesh, member-environment, mesh, model-fallback, owner-from-token, package-consistency, peer-policy, reconnect, reliability, rendezvous, room-store).
+- **Borrowed from ds-harness-remote** (`test/idempotency.mjs` / `capabilities.mjs` / `permission.mjs` / `security-assertions.mjs` / `fallback-reason.mjs` / `integration-new.mjs`): ① `IdempotencyStore` records success AND failure, persistable and replayable across restart; ② versioned capabilities `agent-v1` etc. only-add, hello-advertised + pre-dispatch negotiation; ③ runtime permission tiers + high-risk approval with timeout-reject (unattended never hangs); ④ 9 falsifiable security assertions each claimed by a test; ⑤ explainable `transportFallback={from,to,reason}` fixed code (offline → queue); ⑥ real-TCP integration verifies capability negotiation / idempotent replay / high-risk approval end-to-end. `test/integration-new.mjs` shows the callee must start before the dialer (reverse hangs).
+- **Governance** (borrowed from dsh-remote-bridge §2.5 / §5): `package.json` adds a `check` script (node --check → npm test → npm pack --dry-run in one command); AGENTS.md adds §2.5 issue-first and §5 three-state wording; `test/package-consistency.mjs` adds TECHNICAL bilingual key-consistency check.
+- **Full suite**: `npm run check` green, 30 e2e suites pass with EXIT=0 (bugfix-regressions, capabilities, config-settings, context, cwd-meta, e2e, encryption, enhancements, entry-slot, fallback-reason, file-transfer, git-rendezvous, hardening, idempotency, integration-new, iroh, iroh-download, iroh-fullmesh, member-environment, mesh, model-fallback, owner-from-token, package-consistency, peer-policy, permission, reconnect, reliability, rendezvous, room-store, security-assertions).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History

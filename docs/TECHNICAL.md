@@ -22,8 +22,14 @@
     model: deepseek-flash
     reasoningEffort: low
     modelChain: []          # 有序模型回退链 [{provider,model,reasoningEffort?}]，第 1 个主模型不可用自动切下一个；空=单模型/宿主默认
-    cwd: ''
+    cwd: ''                 # 派活会话的工作目录；留空取宿主默认工作目录，再兜底进程 cwd（务必明确，勿落 _no-cwd）
     timeoutMs: 90000
+    idempotencyDir: ''      # 幂等键持久化目录；留空=纯内存；非空=JSONL 落盘（借鉴 ds-harness-remote，失败也落表）
+    idempotencyMaxLines: 1000
+    idempotencyTtlMs: 600000
+    permissionMode: default # default|auto|full-access|bypass；默认高危需审批+超时拒绝
+    peerPermissions: {}     # 按 peerId 的高危授权 {peerId:{highRiskGranted:true}}
+    approvalTimeoutMs: 30000 # 待审批超时，超时按默认拒绝收敛（无人值守不挂起）
     invokeStoreDir: ''      # 派活历史：填目录=JSONL 落盘；留空=仅内存
     invokeMaxLines: 1000
     auditLogDir: ''         # 安全审计：填目录=落盘；留空=禁用
@@ -140,6 +146,9 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 | 装配 | `index.js` | apply：起 daemon/transport/executor，注册 REST + `systemPrompt.section`（成员清单）+ `federation_dispatch` 工具，`ctx.effect` 清理 |
 | 执行器 | `host/executor.js` | 用 `ctx.agentLoop` 真跑 agent，不依赖任何桥设施 |
 | daemon | `host/daemon.js` | 状态机：hello/peers/invoke/room，入站去重 + 固定码 |
+| 幂等键 | `host/idempotency.js` | 入站 invoke 的 `idempotencyKey` 去重，成功/失败都落表，JSONL 持久化（借鉴 ds-harness-remote，失败也落表） |
+| 版本化能力位 | `host/capabilities.js` | `agent-v1`/`file-v1` 等 `<能力>-vN` 只增不撤，hello 上报 + 派活前协商，裸名兼容旧版 |
+| 运行时权限 | `host/permission.js` | default/auto/full-access/bypass 四档，高危能力门禁；default 待审批超时默认拒绝（无人值守不挂起） |
 | 环境画像 | `host/environment.js` | 采集 os/arch/language/runtime + 可用工具名（adb/hdc 等），hello 上报，隐私不采集 IP/令牌/路径 |
 | 传输 | `host/local-transport.js` / `host/transport.js` | 真 TCP + NDJSON 编解码 |
 | iroh 隧道 | `host/iroh-tunnel.js` / `host/iroh-transport.js` | iroh-serve 子进程 + ticket 配对 + 本地转发 |
@@ -172,7 +181,10 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **成员引进 prompt + `@` 派活**（`test/member-environment.mjs`）：环境采集只含 os/arch/language/runtime + 工具名（不含 IP/路径/主机名）、hello 上报 env 存 peer 并暴露给 `/federation/peers`、`systemPrompt.section`（成员清单）+ `federation_dispatch` 工具注册、client 注册 `@` source（candidates/serialize/matchEnter 源码断言）。
 - **inject 硬依赖回滚修复**（issue 本地留档，`test/member-environment.mjs` + `test/entry-slot.mjs`）：0.0.9 把非 baseline 的 `inputTriggers` 写进静态 inject，在 DSH 0.3.0-rc.3 上激活时服务未就绪而整包回滚到 0.0.7。改为 client `inject:['slots']` + `ctx.inject(['inputTriggers'], …)`、Host `ctx.inject(['systemPrompt','tools'], …)` 动态等待；断言静态 inject 不含 inputTriggers、不使用未声明 inject 的可选链。实测运行版本 0.3.0-rc.3、Client 服务目录无 inputTriggers（`cordis_inspect`）。
 - **默认模型多选 + 回退**（`test/model-fallback.mjs`，issue 因 Gitee token 失效本地留档）：A 的 `create` 抛错 / `whenIdle` runtime-error / 空正文按 `modelChain` 顺序回退到 B；timeout / cancelled / 显式 sessionId 续接 / 单次 params 覆盖不回退；全失败回固定码、失败不 emit；`/federation/models` 按 provider 分组、缺席 `available=false` 降级；config 回显 modelChain + 白名单校验。模型目录走可选服务 `ctx.get('modelController')`（缺席降级 `llm`），不进静态 inject。数据源 `ModelCatalog.groups` 经 `cordis_inspect` 核对（0.3.0-rc.3）。
-- **全量**：23 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / member-environment / mesh / model-fallback / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
+- **派活会话 cwd 传参**（`test/cwd-meta.mjs`）：executor 给内核 `agentLoop.create` 的 `meta.cwd` 永远是明确字符串——显式 config.cwd > 宿主 `workingDirectory.defaultDirectory` > `process.cwd()` 兜底；三者都取不到也传空串而非 `undefined`，杜绝会话落 `_no-cwd` 分区导致 UI 按工作目录分区加载报 `session/not-found`（"内容发过来却看不到/不执行"错觉）。回归见 `test/cwd-meta.mjs`。
+- **借鉴 ds-harness-remote 的治理与能力**（`test/idempotency.mjs` / `capabilities.mjs` / `permission.mjs` / `security-assertions.mjs` / `fallback-reason.mjs` / `integration-new.mjs`）：①幂等键 `IdempotencyStore` 成功/失败都落表、可持久化、重启可重放；②版本化能力位 `agent-v1` 等只增不撤，hello 上报 + 派活协商；③运行时权限四档 + 高危审批超时默认拒绝（无人值守不挂起）；④可证伪安全断言 9 条逐条认领；⑤回落可解释 `transportFallback={from,to,reason}` 固定码（离线回退到队列）；⑥真实 TCP 集成验证能力位协商/幂等重放/高危审批全链路。`test/integration-new.mjs` 证明 daemon 先起被拨方再起拨号方（反向会连不上）。
+- **治理纪律**（借鉴 dsh-remote-bridge §2.5 / §5）：`package.json` 加 `check` script（node --check → npm test → npm pack --dry-run 三道门一条命令）；AGENTS.md 新增 §2.5 issue 先行、§5 对外表述三态对齐；`test/package-consistency.mjs` 加 TECHNICAL 双语口径一致性机检。
+- **全量**：`npm run check` 全绿、30 套 e2e 退出码 0（bugfix-regressions / capabilities / config-settings / context / cwd-meta / e2e / encryption / enhancements / entry-slot / fallback-reason / file-transfer / git-rendezvous / hardening / idempotency / integration-new / iroh / iroh-download / iroh-fullmesh / member-environment / mesh / model-fallback / owner-from-token / package-consistency / peer-policy / permission / reconnect / reliability / rendezvous / room-store / security-assertions）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

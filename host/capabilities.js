@@ -1,0 +1,87 @@
+/**
+ * 版本化能力位（借鉴 ds-harness-remote AGENTS.md §1.1）
+ *
+ * 铁律：能力位 `<能力>-vN` 只增不撤；同一能力从 REST 迁帧不重命名能力位。
+ * 本模块只做字符串层面的编解码与协商判定，不碰 daemon / transport / executor。
+ */
+
+/** 能力基名（裸名，无版本号）。新增能力先在这里加一行，再往 ADVERTISED_CAPABILITIES 追加版本化 token。 */
+export const CAPABILITY_BASE = {
+  AGENT: 'agent',
+  FILE: 'file',
+  ROOM: 'room',
+  ECHO: 'echo',
+}
+
+/**
+ * 本机 hello 上报的能力位——只增不撤，旧版本永不删除。
+ * 升级某能力时追加 `base-v(N+1)`，不要重命名或移除已有的 `base-vN`。
+ */
+export const ADVERTISED_CAPABILITIES = ['agent-v1', 'file-v1', 'room-v1', 'echo-v1']
+
+const BASE_RE = /^[a-z0-9-]+$/
+
+function isValidVersion(version) {
+  return Number.isInteger(version) && version >= 1
+}
+
+/** 裸基名 + 版本号 → 版本化能力位；基名非法或版本非正整数时返回 ''。 */
+export function versionedCapability(base, version = 1) {
+  if (typeof base !== 'string' || !BASE_RE.test(base)) return ''
+  if (!isValidVersion(version)) return ''
+  return `${base}-v${version}`
+}
+
+/**
+ * 解析能力位字符串：
+ *   'agent-v1' → { base: 'agent', version: 1 }
+ *   'agent'    → { base: 'agent', version: 0 }   // 0 = 旧版无版本号，兼容
+ *   非法       → null
+ */
+export function parseCapability(token) {
+  if (typeof token !== 'string' || token.length === 0) return null
+  const versioned = /^([a-z0-9-]+)-v(\d+)$/.exec(token)
+  if (versioned) {
+    return { base: versioned[1], version: Number.parseInt(versioned[2], 10) }
+  }
+  if (BASE_RE.test(token)) return { base: token, version: 0 }
+  return null
+}
+
+/**
+ * 对端是否支持本方要派的能力。
+ * @param {string[]} advertised 对端 hello 报的 capabilities 数组
+ * @param {string} capability 派活请求的能力（裸名或 vN）
+ * @param {{allowLegacy?: boolean}} opts allowLegacy=false 时只接受对端带版本的 `base-vN`
+ */
+export function capabilitySupported(advertised, capability, { allowLegacy = true } = {}) {
+  const parsed = parseCapability(capability)
+  if (parsed === null || !Array.isArray(advertised)) return false
+  const { base, version } = parsed
+  if (version > 0) {
+    // 显式版本：advertised 必须含完全相同的 base-vN。
+    return advertised.includes(`${base}-v${version}`)
+  }
+  // 裸名请求：allowLegacy 决定对端是否可以用「裸 base」来匹配。
+  return advertised.some(token => {
+    const p = parseCapability(token)
+    if (p === null || p.base !== base) return false
+    return allowLegacy ? true : p.version > 0
+  })
+}
+
+/**
+ * 裸名列表 → ADVERTISED_CAPABILITIES 中的版本化 token（未知 base 忽略、去重、保序）。
+ */
+export function advertiseFor(baseList) {
+  const out = []
+  const seen = new Set()
+  if (!Array.isArray(baseList)) return out
+  for (const base of baseList) {
+    const token = versionedCapability(base)
+    if (!ADVERTISED_CAPABILITIES.includes(token) || seen.has(token)) continue
+    seen.add(token)
+    out.push(token)
+  }
+  return out
+}

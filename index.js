@@ -21,6 +21,8 @@ import { RoomStore } from './host/room-store.js'
 import { InvokeStore } from './host/invoke-store.js'
 import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor } from './host/executor.js'
+import { ADVERTISED_CAPABILITIES } from './host/capabilities.js'
+import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
 import { resolveIrohBinary } from './host/iroh-tunnel.js'
 import { collectEnvironment } from './host/environment.js'
@@ -93,6 +95,17 @@ const EDITABLE_CONFIG = {
       && typeof item.model === 'string' && item.model.trim().length > 0 && item.model.length <= 64
       && (item.reasoningEffort === undefined
         || (typeof item.reasoningEffort === 'string' && item.reasoningEffort.length <= 32))),
+  // 运行时权限模式：default（高危需审批+超时拒绝）/ auto / full-access / bypass。
+  permissionMode: v => PERMISSION_MODES.includes(v),
+  // 按 peer 的高危授权：{peerId:{highRiskGranted:true}}，条目有界。
+  peerPermissions: v => v && typeof v === 'object' && !Array.isArray(v)
+    && Object.keys(v).length <= 64
+    && Object.values(v).every(x => x && typeof x === 'object' && !Array.isArray(x)
+      && (x.highRiskGranted === undefined || typeof x.highRiskGranted === 'boolean')),
+  // 待审批超时（ms）：0..600000，0 由 daemon 取默认 30000。
+  approvalTimeoutMs: v => Number.isInteger(v) && v >= 0 && v <= 600000,
+  // 幂等键持久化目录：留空=纯内存；非空=JSONL 落盘（相对工作区）。
+  idempotencyDir: v => typeof v === 'string' && v.length <= 512,
 }
 const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken', 'gitToken']
 
@@ -486,7 +499,7 @@ export function apply(ctx, config = {}) {
 
   const daemon = new FederationDaemon({
     identity: {
-      id: peerId, name, online: true, capabilities: ['agent'],
+      id: peerId, name, online: true, capabilities: ADVERTISED_CAPABILITIES,
       // 握手上报本机简单环境画像（os/arch/language/runtime），对端可见、可引进 prompt。
       env: collectEnvironment({ includeHostname: config.includeHostname === true }),
     },
@@ -502,6 +515,14 @@ export function apply(ctx, config = {}) {
     ...(config.heartbeatMs ? { heartbeatMs: Number(config.heartbeatMs) } : {}),
     ...(config.peerTtlMs ? { peerTtlMs: Number(config.peerTtlMs) } : {}),
     ...(config.seenInboundMax ? { seenInboundMax: Number(config.seenInboundMax) } : {}),
+    // 幂等键持久化 + 版本化能力位 + 运行时权限（借鉴 ds-harness-remote，默认全向后兼容）。
+    ...(config.idempotencyDir ? { idempotencyDir: String(config.idempotencyDir) } : {}),
+    ...(config.idempotencyMaxLines ? { idempotencyMaxLines: Number(config.idempotencyMaxLines) } : {}),
+    ...(config.idempotencyTtlMs ? { idempotencyTtlMs: Number(config.idempotencyTtlMs) } : {}),
+    permissionMode: normalizeMode(config.permissionMode ?? config.mode),
+    peerPermissions: EDITABLE_CONFIG.peerPermissions(config.peerPermissions) ? config.peerPermissions : {},
+    approvalTimeoutMs: EDITABLE_CONFIG.approvalTimeoutMs(config.approvalTimeoutMs)
+      ? config.approvalTimeoutMs : 30000,
   })
 
   ctx.effect(() => {
@@ -552,6 +573,11 @@ export function apply(ctx, config = {}) {
     const callId = callIdOverride || `web-${crypto.randomUUID()}`
     const startedAt = Date.now()
     const chunks = []
+    // 幂等键：调用方可在 params.idempotencyKey 显式给（uuidV7 等），透传给对端去重；
+    // 不给则不携带（由 daemon 回退用 callId），保持向后兼容。
+    const idempotencyKey = params && typeof params === 'object' && !Array.isArray(params)
+      && typeof params.idempotencyKey === 'string' && params.idempotencyKey.trim()
+      ? params.idempotencyKey.trim().slice(0, 128) : ''
     // 单次 params 显式给的 provider/model/effort 优先；否则注入当前运行时默认值。
     const mergedParams = (capability === 'agent' && params && typeof params === 'object' && !Array.isArray(params))
       ? {
@@ -566,6 +592,7 @@ export function apply(ctx, config = {}) {
       : params
     const resultP = daemon.invoke({
       callId, target, capability,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(mergedParams === undefined ? {} : { params: mergedParams }),
     }, event => {
       if (event?.kind === 'chunk' && typeof event.text === 'string') {
@@ -583,7 +610,10 @@ export function apply(ctx, config = {}) {
       ...(result.code ? { code: result.code } : {}),
       prompt: params?.prompt ?? '', text,
     })
-    if (!result.ok) return { ok: false, code: result.code, callId }
+    if (!result.ok) return {
+      ok: false, code: result.code, callId,
+      ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
+    }
     return {
       ok: true,
       text,
@@ -594,6 +624,7 @@ export function apply(ctx, config = {}) {
       contextChars: result.result?.contextChars ?? 0,
       resumed: result.result?.resumed === true,
       callId,
+      ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
     }
   }
 
@@ -705,7 +736,7 @@ export function apply(ctx, config = {}) {
           peers: daemon.peers(),
           available: true,
           self: {
-            id: peerId, name, capabilities: ['agent'],
+            id: peerId, name, capabilities: ADVERTISED_CAPABILITIES,
             env: collectEnvironment({ includeHostname: config.includeHostname === true }),
           },
           transport: {

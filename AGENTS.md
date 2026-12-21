@@ -70,10 +70,22 @@ npm publish                     # 发版（需用户明确同意）
 
 **铁律**：
 - **提交前跑全量 e2e**，不是单套。17 套全绿且退出码 0 才算过。
+- **提交前跑 `npm run check`**（三道门一条命令）：`node --check` 全量 JS → 全量 e2e（`npm test`）→ `npm pack --dry-run`，任一红即停；别再靠手写「17 套」数套数（test/*.mjs 会增长）。
+- 真机行为仍人工确认（面板渲染、两台主机公网 NAT 连通）；`npm run check` 全绿 ≠ 用户吃到了（见 §5 三态）。
 - **发版前必须 `npm pack --dry-run`**，确认 `cli.mjs` 与 `host/*.js` 等新文件在包内；漏一个就是「装包后功能不可用」。
 - 产物用 `npm pack`，**不用 `pnpm pack`**——本地产物与 npm 上那份的 shasum/integrity 必须一致。
 - 仓库无 `pnpm check`；`node --check` + e2e + `npm pack --dry-run` 就是三道门。
 - **禁止往 `/tmp` 写文件**（用户铁律）。落盘默认工作区 `federation-files` / `var/`。
+
+### 2.5 开工口径：先 issue，再动手（借鉴 dsh-remote-bridge §2.5）
+
+**改 bug、加新功能之前，先在仓库开一条 issue，然后再写代码。**
+
+- issue 里写清四件事：①现象或需求；②影响面（动的是联邦帧 / REST 管理面 / 传输 / 鉴权 / 文件 / 面板哪一处，影响谁）；③打算怎么做；④怎么验（跑哪几套 `test/*.mjs`、真机怎么确认）。**不给方案的 issue 不算数**——它是给自己看的工单，不是祈使句。
+- 可豁免：纯文档订正、纯格式调整、单行注释级修复。判据是**这次改动会不会改变用户可见行为或对外契约**（帧格式、配置字段、文件传输、面板呈现、REST 端点），会才需要 issue。
+- 提交信息带 issue 编号（沿用本仓 Gitee 号如 `IL4IK4`），让「为什么改这行」能从 `git blame` 走到动机。
+- 关闭 issue 时贴验证结果：跑了哪几套 e2e、退出码、真机看到什么。**「已修」不是证据。**
+- 本仓单人为主：首选复用 Gitee issue（CHANGELOG 已有先例、永久可回查）；非契约级小改动可用本地留档（`调查报告/issue-本地留档-*`，但该目录 gitignore、跨机器断链，动帧/传输/鉴权/文件/面板必须回 Gitee）。不设 issue 模板与机检（单人仓形式主义）。
 
 ---
 
@@ -127,7 +139,8 @@ test/*.mjs               ← e2e（17 套）
 - 顺序：`npm pack --dry-run` → 全量 e2e → `npm version 0.0.1`（或手工改 package.json）→ 本地 commit → **用户明确同意后** `npm publish` + git tag + push。
 - **禁止**：push / release / tag / 上传产物未经用户明确同意；本地 commit、构建、测试、写文档可直接做。
 - npm 包名 `dsh-federation`（无 scope）；仓库三远端：Gitee 主 + AtomGit 备 + GitHub 从站；GitHub 从站由镜像同步，不手工推。
-- 对外表述：「已合并」≠「已发布」≠「用户吃到了」，三态必须分清。公开文本只写事实，不写自封头衔。
+- 对外表述三态：「已合并」≠「已发布」≠「用户吃到了」。三态必须分清，**未发版前明说「等下个 release」**；只本地 commit / 只合并代码，一律说「已合并，等下个 release」，不得说「已发布」。
+- 公开文本（PR / issue / Release notes / `CHANGELOG`）只写事实：改了什么、为什么、门验结果（哪几套 e2e 全绿、`npm run check` 通过）；私聊验收口语、内部原话、自封头衔一律不进公开文本。
 - **隐私内容一律不公开（2026-12-20 用户定）**：账号、密码、真实 IP（含 IPv6）、手机号码、
   Git 令牌/配对码等隐私或凭据，**不得出现在代码、文档、图片/截图、提交信息或 Release 正文中**；
   确需本机留档放仓库根 `private/`（`.gitignore` 已拉黑，不纳入 git 管理），对外一律脱敏成
@@ -158,6 +171,11 @@ test/*.mjs               ← e2e（17 套）
 - `联机规则要写给人看` — 见 §1.2 宪法级原则：跨主机配置里「必须一致」与「必须不同」混在一起，用户靠猜连不上。面板顶部直接写规则（每台唯一 / 两端一致 / 本机设置 / 本机凭据），每个字段说明前带同样标记；名称默认取 peerId 不再填第二个名字。
 - `模型目录是可选服务 + 回退只认模型级失败` — 模型多选数据源 `modelController.catalog()`（可选，退回 `llm`，再退手动）不进静态 inject，`/federation/models` 注册在 daemon 早退之前；回退仅在 create 抛错 / whenIdle runtime-error / 空正文时按 `modelChain` 切下一个，timeout/cancelled/显式 sessionId/单次覆盖不回退。回归 `test/model-fallback.mjs`。
 - `Release 资产 302 不跟跳` — Gitee release 下载链接会 302 到 `attach_files`，必须显式 `redirect:'follow'`（裸 curl 不跟跳）；且三站速度差异极大（本机实测 AtomGit 0.43s / Gitee 3.78s / GitHub 60s 超时），下载二进制不能只挂一个源。三源竞速 + sha256 交叉校验，回归见 `test/iroh-download.mjs`。
+- `派活会话 meta.cwd 不能空` — executor 给 `agentLoop.create` 的 `meta.cwd===undefined` 会让会话落 `_no-cwd` 分区，UI 按工作目录分区加载报 `session/not-found`（"内容发过来却不执行/看不到"错觉）。必须传明确字符串：显式 cwd > `workingDirectory.defaultDirectory` > `process.cwd()`，都取不到也传空串。回归 `test/cwd-meta.mjs`。
+- `幂等失败也要落表` — 入站 invoke 的 `idempotencyKey` 去重必须成功/失败都结算落表；只落成功的去重表在超时重发时会重复执行失败任务。借鉴 ds-harness-remote `IdempotencyStore`，inflight 只内存、settle 落盘。回归 `test/idempotency.mjs` + `test/integration-new.mjs`。
+- `能力位只增不撤` — hello 的 capabilities 用 `<capability>-vN`（agent-v1/file-v1...），派活前按能力位协商；裸名向后兼容旧 peer。同一能力迁移不重命名。回归 `test/capabilities.mjs`。
+- `高危审批不能永久挂起` — 机器对机器无人值守，permissionMode=default 的高危能力待审批必须有超时默认拒绝（approvalTimeoutMs），绝不无限等待。回归 `test/permission.mjs` + `test/integration-new.mjs`。
+- `集成测试拨号顺序` — LocalTcpTransport 的 dialTo 端要先起被拨方再起拨号方，反序会连不上而静默超时。回归 `test/integration-new.mjs`。
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
@@ -165,4 +183,4 @@ test/*.mjs               ← e2e（17 套）
 
 ## 7. 制度来源
 
-本文件借鉴 `dsh-remote-bridge/AGENTS.md` 的制度设计（命令口径、坑位索引、发版纪律、对外表述三态），按本项目特色裁剪：本项目是纯 JS 自包含插件，无 typecheck / 无 pnpm check / 行数预算更松，故不设债务台账与 `@patch` 四要素，改以「帧优先、REST 只减不增、包内文件门禁」为核心。
+本文件借鉴 `dsh-remote-bridge/AGENTS.md` 的制度设计（命令口径、坑位索引、发版纪律、对外表述三态、§2.5 开工口径），按本项目特色裁剪：本项目是纯 JS 自包含插件，无 typecheck / 无 pnpm check / 行数预算更松，故不设债务台账与 `@patch` 四要素，改以「帧优先、REST 只减不增、包内文件门禁」为核心。

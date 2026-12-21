@@ -47,3 +47,25 @@
 Gitee release 的下载链接不是直链：请求 `releases/download/<tag>/<asset>` 会 302 到 `attach_files/<id>/download/<asset>`。裸 `curl` 默认不跟跳，拿到的是 HTML 跳转页而不是二进制（把 HTML 当 iroh 程序落盘会在启动时报格式错）。Node `fetch` 默认 `redirect:'follow'`，但显式写上更保险。
 
 只挂一个源还不够：本机实测同一份 5.7MB 二进制，AtomGit 0.43s、Gitee 3.78s、GitHub 60s 超时（只到 2MB）。所以 `host/iroh-download.js` 对三个源同时发起下载，谁先完整拿到且 sha256 匹配谁胜出，其余立即 abort；sha256 也从三源分别取并交叉验证一致才放行，防单源投毒。单源 20s 超时、64MB 上限，失败只回固定码，不回显宿主路径。回归见 `test/iroh-download.mjs`。
+
+### 派活会话 meta.cwd 不能空
+
+`ctx.agentLoop.create(id, options, meta)` 的 `meta.cwd` 决定会话落盘分区：`meta.cwd === undefined` 时内核把会话落到 `_no-cwd` 分区。派活会话若落这里，DSH 重启后 UI 按当前工作目录分区加载该会话就找不到，报 `session/not-found`——表现成「联邦把内容发过来了却不执行/看不到」，其实任务早已在 `_no-cwd` 里跑完并回流了。
+
+executor 必须传明确的 `meta.cwd` 字符串，取值优先级：面板配置的 `config.cwd` > 宿主 `workingDirectory.defaultDirectory` > `process.cwd()`；三者都取不到也要传空串（非 `undefined`），避免落 `_no-cwd`。回归见 `test/cwd-meta.mjs`。
+
+### 幂等失败也要落表
+
+入站 invoke 的 `idempotencyKey`（帧字段，调用方可在 `params.idempotencyKey` 给）去重必须**成功和失败都结算落表**。只落成功的去重表在超时重发时会重复执行失败任务——这是借鉴 ds-harness-remote 的核心：`IdempotencyStore` 的 inflight 只放内存（崩溃后不留僵尸、对端重发可重执行），只有 `settle` 落盘、失败也落。命中结算记录直接重放上次结果（含失败固定码），不再执行。回归见 `test/idempotency.mjs` + `test/integration-new.mjs`。
+
+### 能力位只增不撤
+
+hello 帧的 `capabilities` 用版本化 token `<capability>-vN`（`agent-v1` / `file-v1` / `room-v1` / `echo-v1`），只增不撤；派活前按能力位协商：对端未宣告的能力/版本直接回 `capability-forbidden`。裸名（`agent`）作为旧版标记向后兼容（allowLegacy），对端报版本化 token 时裸名派活仍放行。同一能力迁移不重命名能力位。回归见 `test/capabilities.mjs`。
+
+### 高危审批不能永久挂起
+
+联邦是机器对机器、无人值守，permissionMode=`default` 的高危能力（file/exec/shell/command）待审批**必须有超时默认拒绝**（`approvalTimeoutMs`，默认 30s），绝不无限等待（对比 Hive 的 ask-answer 是人盯着屏幕，联邦没有这个前提）。四档：default（待审批+超时拒绝）/ auto（自动放行）/ full-access / bypass；对 peer 显式授权 `peerPermissions[peer].highRiskGranted` 等同放行。低风险能力（agent/echo/room）不受门禁影响，老配置零行为变化。回归见 `test/permission.mjs` + `test/integration-new.mjs`。
+
+### 集成测试拨号顺序
+
+真实 TCP 集成测试里 `LocalTcpTransport` 用 `dialTo` 的一方是主动拨号方：**必须先启动被拨方（监听端），再启动拨号方**，反序会连不上而静默超时（测试挂到 e2e 超时）。见 `test/integration-new.mjs` 的 `await a.start(); await b.start()` 顺序。

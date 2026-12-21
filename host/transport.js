@@ -30,9 +30,9 @@
  * @typedef {(
  *   { v: number; t: 'hello'; from: string; name: string; capabilities: string[]; env?: Record<string,string> } |
  *   { v: number; t: 'room'; from: string; roomId: string; text: string; target?: string; sequence: number; time: number } |
- *   { v: number; t: 'invoke'; from: string; callId: string; capability: string; params?: Record<string, unknown> } |
+ *   { v: number; t: 'invoke'; from: string; callId: string; capability: string; idempotencyKey?: string; params?: Record<string, unknown> } |
  *   { v: number; t: 'invoke-event'; from: string; callId: string; event: FedInvokeEvent } |
- *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown } |
+ *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown; transportFallback?: {from: string; to: string; reason: string} } |
  *   { v: number; t: 'invoke-cancel'; from: string; callId: string } |
  *   { v: number; t: 'file-offer'; from: string; target: string; transferId: string; name: string; size: number; sha256: string; chunks: number; mime?: string } |
  *   { v: number; t: 'file-chunk'; from: string; target: string; transferId: string; seq: number; data: string } |

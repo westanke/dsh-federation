@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.0.12 (2026-12-21)
+
+- **修复派活会话落 `_no-cwd` 分区导致 UI 报 `session/not-found`**（2026-12-21）：executor 原先在 cwd 为空时给内核 `agentLoop.create` 传 `meta={}`（`meta.cwd === undefined`），内核据此把会话落到 `_no-cwd` 分区；DSH 重启后 UI 按当前工作目录分区加载该会话找不到，表现为「联邦内容发过来了却看不到/不执行」。改为 `meta.cwd` 永远传明确字符串：显式 config.cwd > 宿主 `workingDirectory.defaultDirectory` > `process.cwd()` 兜底，三者都取不到也传空串而非 `undefined`。派活任务本身一直正常执行，本修复只让会话历史可被 UI 定位。回归 `test/cwd-meta.mjs`。调查详见仓库 `调查报告/调查报告-联邦会话加载失败与不执行-20261221.md`。
+- **全量借鉴 ds-harness-remote 可靠性与 dsh-remote-bridge 治理纪律**（2026-12-21）：①**幂等键** `idempotencyKey`（invoke 帧字段）+ `IdempotencyStore`，成功/失败都结算落表、可 JSONL 持久化、重启可重放——超时重发不再重复执行失败任务；②**版本化能力位** `agent-v1`/`file-v1` 等只增不撤，hello 上报 + 派活前协商，裸名向后兼容；③**运行时权限模式** default/auto/full-access/bypass + 高危门禁，default 待审批用 `approvalTimeoutMs` 超时默认拒绝（无人值守不挂起）；④**可证伪安全断言** 9 条逐条认领；⑤**回落可解释** `transportFallback={from,to,reason}` 固定码（离线回退到队列）；⑥真实 TCP 集成验证能力位协商/幂等重放/高危审批全链路。新增 `host/idempotency.js` / `host/capabilities.js` / `host/permission.js` 与 6 套测试。全部向后兼容：不配置时幂等退化旧去重、能力位兼容裸名、权限默认只影响高危能力。
+- **治理纪律**：`package.json` 加 `check` script（node --check → npm test → npm pack --dry-run 三道门一条命令）；AGENTS.md 新增 §2.5 issue 先行、§5 对外表述三态对齐；`test/package-consistency.mjs` 加 TECHNICAL 双语口径一致性机检。门禁：`npm run check` 全绿、30 套 e2e 全绿退出码 0。调查详见仓库 `调查报告/调查报告-从ds-harness-remote借鉴-20261221.md`。
 
 ## 0.0.11 (2026-12-21)
 
