@@ -24,6 +24,12 @@
 
 插件声明的静态 `inject` 是硬依赖：fiber 激活时会等待这些服务就绪，服务缺席或尚未注册就整包 activate 失败、被插件管理器回滚。0.0.9 把 `inputTriggers` 写进 client 的静态 `inject`，但它是 `dsh-client-ui-input-trigger` 插件动态注册的服务、不是内核 baseline，在 DSH 0.3.0-rc.3 上激活时未就绪，于是装上 0.0.9 又退回 0.0.7。正确做法：`inject` 只放内核 baseline（如 `slots`），非 baseline 服务在 `apply` 内用 `ctx.inject(['inputTriggers'], …)` 动态等待，服务缺席只降级 `@` 派活、不阻塞插件激活。Host 侧 `systemPrompt`/`tools` 同理——没声明进 inject 时用可选链 `ctx.systemPrompt?.section` 会因服务未注入到 ctx 而静默跳过，功能加载成功却不生效，改用 `ctx.inject`。回归见 `test/member-environment.mjs`。
 
+### 模型目录是可选服务 + 回退只认模型级失败
+
+设置面板「默认模型」多选的数据源是内核可选服务 `modelController.catalog()`（按 provider 分组的当前可路由模型，`ModelCatalog.groups`），缺席退回 `llm.listProviders()` + `listModels()`，两者都没有就 `available=false` 让面板降级为手填 provider/model。**不进静态 inject**（见上一条坑位）：REST `/federation/models` 注册在 `federation.config` effect（daemon 早退之前），用 `ctx.get` 按需取，未配置 peerId 时也能浏览模型。
+
+运行时回退只认「模型级失败」：`create` 抛错 / `whenIdle` 的 `runtime-error` / 空正文，才切 `modelChain` 下一个；`timeout`、`cancelled`、显式 `sessionId` 续接、单次显式 params 覆盖**不回退**——否则会重复烧 token、破坏会话语义或违背用户显式指定。失败尝试不 emit，避免重试留下重复正文；全部失败回最后一个固定码、不回显宿主路径。未配 `modelChain` 时保持旧的单模型行为。回归 `test/model-fallback.mjs`。
+
 ### 端口 0 与空白名单 = 节点全灭
 
 `listenPort: 0` 会让 `ready = !!listenPort` 为 false，daemon 根本不启动，`/federation/health` 等路由一起 404——面板上看就是「0 个节点且没有报错」。同理 `allowedPeers: []` 是**显式空白名单 = 拒绝所有**，不是「还没设置」。现在端口留空或 0 自动取默认 43010，`allowedPeers` 空数组改为放行所有 peer，另加 `blockedPeers` 黑名单（优先拒绝）。回归见 `test/peer-policy.mjs`。

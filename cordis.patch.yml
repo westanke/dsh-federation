@@ -57,9 +57,14 @@
         peerDownMs: 12000           # 对端消失多久判定为掉线（需配合会合服务）
         reconnectBackoffMs: 2000    # 重连退避基数（指数增长至 30s）
         # 对端派来的活用本机哪个模型执行（留空则用宿主默认）。
+        # 单模型：provider/model/reasoningEffort；也可在设置面板按提供商多选排序后写 modelChain。
         provider: ''
         model: ''
         reasoningEffort: ''
+        # 模型回退链（可选）：按优先级排列，第 1 个主模型不可用时自动切下一个。
+        # 每项 { provider, model, reasoningEffort? }；留空数组=只用上面的单模型/宿主默认。
+        # 面板「默认模型」多选保存时写入；每个 provider 的可用模型由内核 modelController.catalog() 提供。
+        modelChain: []
         cwd: ''
         timeoutMs: 90000
         # 可靠性：invoke 端到端超时（对端卡住/崩溃不再永久悬挂）；peer 心跳与离线剔除。

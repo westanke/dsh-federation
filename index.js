@@ -85,6 +85,14 @@ const EDITABLE_CONFIG = {
   rendezvousToken: v => typeof v === 'string' && v.length <= 256,
   gitPlatform: v => ['gitee', 'github', 'atomgit'].includes(v),
   gitToken: v => typeof v === 'string' && v.length <= 512,
+  // 有序模型回退链：第 1 项主模型，后面依次回退；每项 provider/model 必填，effort 可选。
+  // 空数组 = 清空链（回到单模型/宿主默认）；上限 8 项、单字段 64 字，防止塞无界数组进 patch。
+  modelChain: v => Array.isArray(v) && v.length >= 0 && v.length <= 8
+    && v.every(item => item && typeof item === 'object' && !Array.isArray(item)
+      && typeof item.provider === 'string' && item.provider.trim().length > 0 && item.provider.length <= 64
+      && typeof item.model === 'string' && item.model.trim().length > 0 && item.model.length <= 64
+      && (item.reasoningEffort === undefined
+        || (typeof item.reasoningEffort === 'string' && item.reasoningEffort.length <= 32))),
 }
 const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken', 'gitToken']
 
@@ -170,6 +178,14 @@ export function apply(ctx, config = {}) {
     model: typeof config.model === 'string' ? config.model.trim() : '',
     reasoningEffort: typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '',
   }
+  // 有序模型回退链（用户 2026-12-21 定）：面板按 provider 多选排序后写入。
+  // 只在配置合法时接纳；非法/空数组退化为「无链」，维持单模型行为（向后兼容）。
+  const modelChain = EDITABLE_CONFIG.modelChain(config.modelChain) ? config.modelChain.map(item => ({
+    provider: item.provider.trim(),
+    model: item.model.trim(),
+    ...(typeof item.reasoningEffort === 'string' && item.reasoningEffort.trim()
+      ? { reasoningEffort: item.reasoningEffort.trim() } : {}),
+  })) : []
   // allowedPeers 非空 = 白名单；留空 = 接收所有 peer，再按 blockedPeers 黑名单排除（issue IL4IK4）。
   const allowedPeers = Array.isArray(config.allowedPeers) ? config.allowedPeers : []
   const blockedPeers = Array.isArray(config.blockedPeers) ? config.blockedPeers : []
@@ -190,6 +206,7 @@ export function apply(ctx, config = {}) {
           blockedPeers,
           rendezvousBackend, rendezvousUrl, rendezvousNetwork,
           gitPlatform,
+          modelChain,
         }
         const secrets = {
           authToken: !!authToken,
@@ -286,7 +303,65 @@ export function apply(ctx, config = {}) {
         }
       },
     })
-    return () => { offConfigGet(); offConfigPost(); offIrohDownload() }
+    // 可用模型目录（按 provider 分组）：给设置面板多选「默认模型回退链」用。
+    // modelController / llm 是可选服务（非 baseline），用 ctx.get 按需取，缺席则降级 available=false，
+    // 面板据此改手填 provider/model —— 绝不把它放进静态 inject（见 AGENTS 坑位）。
+    // 放在 config effect（daemon 早退之前）：未配置 peerId 时也能浏览可用模型（issue IL4GLZ 同款）。
+    const offModels = ctx.webServer.register({
+      kind: 'exact', path: '/federation/models',
+      handler: async (_req, res) => {
+        const groups = []
+        let defaultSelection = null
+        const failures = []
+        try {
+          const ctrl = ctx.get?.('modelController')
+          if (ctrl && typeof ctrl.catalog === 'function') {
+            const catalog = await ctrl.catalog()
+            for (const g of catalog?.groups ?? []) {
+              groups.push({
+                id: String(g.id ?? ''),
+                name: String(g.name ?? g.id ?? ''),
+                models: (g.models ?? []).map(m => ({
+                  id: String(m.id ?? ''),
+                  name: String(m.name ?? m.id ?? ''),
+                  ...(m.description ? { description: String(m.description) } : {}),
+                })),
+              })
+            }
+            if (catalog?.default) defaultSelection = {
+              provider: String(catalog.default.provider ?? ''),
+              model: String(catalog.default.model ?? ''),
+            }
+            for (const f of catalog?.failures ?? []) {
+              failures.push({ id: String(f.id ?? ''), name: String(f.name ?? f.id ?? '') })
+            }
+          } else {
+            // 降级：老内核没有 modelController，试 llm.listProviders + listModels。
+            const llm = ctx.get?.('llm')
+            if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
+              for (const p of llm.listProviders() ?? []) {
+                let models = []
+                try { models = await llm.listModels(p.id) } catch { /* 该 provider 不可用，跳过 */ }
+                groups.push({
+                  id: String(p.id ?? ''), name: String(p.name ?? p.id ?? ''),
+                  models: models.map(m => ({
+                    id: String(m.id ?? ''), name: String(m.name ?? m.id ?? ''),
+                  })),
+                })
+              }
+            }
+          }
+        } catch { /* 目录读取失败按降级处理，不回显错误文本 */ }
+        json(res, 200, {
+          available: groups.length > 0,
+          groups,
+          default: defaultSelection,
+          failures,
+          note: '按提供商列出的当前可路由模型；勾选顺序即回退顺序',
+        })
+      },
+    })
+    return () => { offConfigGet(); offConfigPost(); offIrohDownload(); offModels() }
   }, 'federation.config')
 
   if (!peerId || !ready) {
@@ -366,6 +441,7 @@ export function apply(ctx, config = {}) {
     ...(runtimeModel.provider ? { provider: runtimeModel.provider } : {}),
     ...(runtimeModel.model ? { model: runtimeModel.model } : {}),
     ...(runtimeModel.reasoningEffort ? { reasoningEffort: runtimeModel.reasoningEffort } : {}),
+    ...(modelChain.length ? { modelChain } : {}),
     ...(config.cwd ? { cwd: config.cwd } : {}),
     ...(config.timeoutMs ? { timeoutMs: Number(config.timeoutMs) } : {}),
   }
@@ -929,7 +1005,8 @@ export function apply(ctx, config = {}) {
           provider: runtimeModel.provider || 'deepseek-official',
           model: runtimeModel.model || null,
           reasoningEffort: runtimeModel.reasoningEffort || null,
-          note: '单次派活可用 params.model/provider/reasoningEffort 覆盖',
+          modelChain,
+          note: '单次派活可用 params.model/provider/reasoningEffort 覆盖；modelChain 来自设置面板，按序回退',
         })
       },
     })

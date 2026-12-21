@@ -65,6 +65,12 @@ window.__ModuleLoader__.load({
         irohDownloading: 'Downloading…', irohDownloaded: 'Downloaded from', irohInstalled: 'installed',
         hIrohTicket: 'P2P ticket; obtained from rendezvous when using iroh/mesh.',
         hModel: 'Default model for dispatched tasks; follows host default if unset.',
+        // 默认模型回退链多选
+        fModelChain: 'Default models (priority fallback)',
+        hModelChain: '[LOCAL] Pick available models grouped by provider; order = fallback priority. First model is primary; if it fails, the next is used automatically. Empty = host default.',
+        mcEmpty: 'No models selected — using single default / host default.',
+        mcNoCatalog: 'Current host does not expose a model catalog; select models by editing provider/model in the config file.',
+        mcUp: 'Move up', mcDown: 'Move down', mcRemove: 'Remove',
       },
       zh: {
         label: '联邦网络', off: '未启用', peers: '节点', online: '在线',
@@ -114,6 +120,12 @@ window.__ModuleLoader__.load({
         irohDownloading: '下载中…', irohDownloaded: '已从', irohInstalled: '已安装',
         hIrohTicket: 'P2P ticket；用 iroh/mesh 时从会合服务获取。',
         hModel: '派活使用的默认模型；不填则跟随宿主默认。',
+        // 默认模型回退链多选
+        fModelChain: '默认模型（按优先级回退）',
+        hModelChain: '【本机设置】按提供商勾选可用模型；勾选顺序即回退顺序。第 1 个是主模型，它不可用时自动用后面的。留空则用宿主默认。',
+        mcEmpty: '未选择模型 —— 用单模型默认 / 宿主默认。',
+        mcNoCatalog: '当前内核不提供模型目录；请在配置文件里手填 provider/model。',
+        mcUp: '上移', mcDown: '下移', mcRemove: '移除',
       },
     }
     const pick = l => String(l || '').toLowerCase().startsWith('zh') ? STRINGS.zh : STRINGS.en
@@ -184,6 +196,18 @@ window.__ModuleLoader__.load({
         // 输入框下方状态条上的原版本胶囊：带底色边框的完整样式。
         '.dsh-fed-capsule-bar{gap:6px;padding:3px 9px;',
         'background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;}',
+        // 模型回退链：provider 分组多选 + 已选有序列表（顺序即回退优先级）。
+        '.dsh-fed-mc-group{margin-bottom:6px;}',
+        '.dsh-fed-mc-gname{font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:2px;}',
+        '.dsh-fed-mc-opts{display:flex;flex-wrap:wrap;gap:6px;}',
+        '.dsh-fed-mc-opt{display:inline-flex;align-items:center;gap:3px;font-size:11px;cursor:pointer;}',
+        '.dsh-fed-mc-sel{padding:4px 6px;margin-bottom:4px;border-radius:6px;',
+        'background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);',
+        'display:flex;align-items:center;gap:6px;font-size:11px;}',
+        '.dsh-fed-mc-sel .dsh-fed-mc-idx{min-width:14px;color:var(--dsw-alias-brand-primary,#2563eb);font-weight:600;}',
+        '.dsh-fed-mc-sel .dsh-fed-mc-label{flex:1;min-width:0;word-break:break-all;}',
+        '.dsh-fed-mc-move{padding:0 5px;font-size:11px;cursor:pointer;background:transparent;',
+        'color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1);border-radius:5px;}',
       ].join('')
     }
 
@@ -224,6 +248,8 @@ window.__ModuleLoader__.load({
         const [cfgSecrets, setCfgSecrets] = useState({}) // 密钥草稿（空=维持原值）
         const [cfgBusy, setCfgBusy] = useState(false)
         const [cfgOut, setCfgOut] = useState(null)
+        const [modelCatalog, setModelCatalog] = useState(null) // { available, groups, default, failures }
+        const [modelChainDraft, setModelChainDraft] = useState([]) // 有序 [{provider, model, reasoningEffort?}]
         const [irohPlatform, setIrohPlatform] = useState('')   // "platform-arch"
         const [irohBusy, setIrohBusy] = useState(false)
         const [irohOut, setIrohOut] = useState(null)
@@ -390,8 +416,11 @@ window.__ModuleLoader__.load({
             setCfg(d)
             setCfgDraft({ ...(d.editable || {}) })
             setCfgSecrets({})
+            setModelChainDraft(Array.isArray(d.editable?.modelChain) ? d.editable.modelChain.map(x => ({ ...x })) : [])
             if (d.irohDownload) setIrohPlatform(`${d.irohDownload.platform}-${d.irohDownload.arch}`)
           } catch { setCfg(null) }
+          // 模型目录单独拉：可选服务缺席时 available=false，面板降级为手填 provider/model。
+          try { setModelCatalog(await getJSON('/federation/models')) } catch { setModelCatalog({ available: false, groups: [] }) }
         }, [])
         useEffect(() => {
           if (!open || tab !== 'settings') return
@@ -401,12 +430,31 @@ window.__ModuleLoader__.load({
         const setCfgField = (key, value) => setCfgDraft(prev => ({ ...prev, [key]: value }))
         const setCfgSecret = (key, value) => setCfgSecrets(prev => ({ ...prev, [key]: value }))
 
+        // 模型回退链操作：一个 provider/model 只会出现一次；勾选顺序 = 回退优先级。
+        const toggleModel = (provider, model) => setModelChainDraft(prev => {
+          const idx = prev.findIndex(x => x.provider === provider && x.model === model)
+          if (idx >= 0) return prev.filter((_, i) => i !== idx)
+          return [...prev, { provider, model }]
+        })
+        const moveModel = (index, delta) => setModelChainDraft(prev => {
+          const j = index + delta
+          if (j < 0 || j >= prev.length) return prev
+          const next = [...prev]
+          ;[next[index], next[j]] = [next[j], next[index]]
+          return next
+        })
+        const removeModel = index => setModelChainDraft(prev => prev.filter((_, i) => i !== index))
+
         const saveConfig = async () => {
           if (!cfgDraft || cfgBusy) return
           setCfgBusy(true)
           setCfgOut(null)
           // 只提交可编辑字段；密钥空串省略（服务端当作维持原值）。
           const body = { ...cfgDraft }
+          // 模型回退链：空数组表示清空（回到单模型/宿主默认）；非空按草稿顺序提交。
+          body.modelChain = modelChainDraft.filter(x => x && x.provider && x.model)
+            .map(x => ({ provider: x.provider, model: x.model,
+              ...(x.reasoningEffort ? { reasoningEffort: x.reasoningEffort } : {}) }))
           for (const [k, v] of Object.entries(cfgSecrets)) {
             if (v !== '') body[k] = v
           }
@@ -763,6 +811,49 @@ window.__ModuleLoader__.load({
                   `${t.fIrohTicket}: ${cfg.auto?.irohTicket?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.irohTicket?.source || '—'}`),
                 h('div', { className: 'dsh-fed-auto' },
                   `${t.fModel}: ${cfg.auto?.model?.provider ?? '—'} / ${cfg.auto?.model?.model ?? '—'}`),
+                // 默认模型回退链：按 provider 分组多选，勾选顺序 = 回退优先级。
+                h('div', { className: 'dsh-fed-field', style: { marginTop: 10 } },
+                  h('label', null, t.fModelChain),
+                  hintEl(t.hModelChain),
+                  // 已选：有序列表 + 上移/下移/移除
+                  modelChainDraft.length
+                    ? h('div', null, modelChainDraft.map((item, i) =>
+                      h('div', { className: 'dsh-fed-mc-sel', key: `${item.provider}/${item.model}` },
+                        h('span', { className: 'dsh-fed-mc-idx' }, `${i + 1}.`),
+                        h('span', { className: 'dsh-fed-mc-label' }, `${item.provider} / ${item.model}`),
+                        h('button', {
+                          className: 'dsh-fed-mc-move', 'aria-label': t.mcUp,
+                          disabled: i === 0, onClick: () => moveModel(i, -1),
+                        }, '↑'),
+                        h('button', {
+                          className: 'dsh-fed-mc-move', 'aria-label': t.mcDown,
+                          disabled: i === modelChainDraft.length - 1, onClick: () => moveModel(i, 1),
+                        }, '↓'),
+                        h('button', {
+                          className: 'dsh-fed-mc-move', 'aria-label': t.mcRemove,
+                          onClick: () => removeModel(i),
+                        }, '×'))))
+                    : h('div', { className: 'dsh-fed-muted' }, t.mcEmpty),
+                  // 可选项：按 provider 分组
+                  modelCatalog?.available && modelCatalog.groups?.length
+                    ? h('div', { style: { marginTop: 6 } }, modelCatalog.groups.map(group =>
+                      h('div', { className: 'dsh-fed-mc-group', key: group.id },
+                        h('div', { className: 'dsh-fed-mc-gname' }, group.name || group.id),
+                        h('div', { className: 'dsh-fed-mc-opts' }, group.models.map(m => {
+                          const checked = modelChainDraft.some(x =>
+                            x.provider === group.id && x.model === m.id)
+                          return h('label', {
+                            className: 'dsh-fed-mc-opt',
+                            key: `${group.id}/${m.id}`,
+                            title: m.description || m.name,
+                          },
+                          h('input', {
+                            type: 'checkbox', checked,
+                            onChange: () => toggleModel(group.id, m.id),
+                          }), m.name || m.id)
+                        })))))
+                    : h('div', { className: 'dsh-fed-muted', style: { marginTop: 6 } }, t.mcNoCatalog),
+                ),
               )),
         )
       }

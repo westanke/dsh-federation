@@ -21,6 +21,7 @@ Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change
     provider: deepseek-official
     model: deepseek-flash
     reasoningEffort: low
+    modelChain: []          # ordered fallback chain [{provider,model,reasoningEffort?}]; first model, next used automatically on failure; empty = single model / host default
     cwd: ''
     timeoutMs: 90000
     invokeStoreDir: ''      # dispatch history: directory = JSONL on disk; empty = memory only
@@ -75,8 +76,9 @@ All endpoints are same-origin under `/federation/`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/federation/model` | show current default model |
-| POST | `/federation/model` | `{provider?, model?, reasoningEffort?}` change default without reloading the plugin |
+| GET | `/federation/model` | show current default model + `modelChain` |
+| POST | `/federation/model` | `{provider?, model?, reasoningEffort?}` change the single-model default without reloading the plugin |
+| GET | `/federation/models` | available models grouped by provider (`modelController.catalog()` first, `llm` fallback); `available=false` when the optional service is absent so the panel falls back to manual entry. Registered before the daemon early-return, readable even when unconfigured |
 | POST | `/federation/file/send` | `{target, path}` read a local file (large files use this); or `{target, name, content}` small base64 content (64KB request cap) |
 | GET | `/federation/file/list` | received files (name/size/sha256/source/time); source metadata in `manifest.json`, readable after restart |
 | GET | `/federation/file/download?name=` | download a received file (binary) |
@@ -100,6 +102,8 @@ All endpoints are same-origin under `/federation/`.
 - **Capability ACL**: `peerCapabilities` restricts capabilities per peerId. Unlisted peers are unrestricted (backward compatible); an explicit empty array denies all; enforced both outbound and inbound.
 - **Offline queue**: with `queueOffline: true`, dispatch to an offline peer is queued with the promise pending; on the peer's next `hello` the queue flushes; on timeout it settles as `{ok:false, code:'timeout', queued:true}`.
 - **Session context**: `params.sessionId` reuses an agent session (safe charset `[A-Za-z0-9_-]{1,128}`, invalid values fall back to a fresh UUID); `params.context` explicit history (`string` or `{role,text|content}`, last 20 / 2000 chars each / 16000 total); `params.model/provider/reasoningEffort` one-shot override. Results carry `sessionId/model/provider/reasoningEffort/contextChars/resumed`.
+- **Model selection priority**: explicit one-shot `params.provider/model/reasoningEffort` > `modelChain` (ordered) > single-model `provider/model` > host default.
+- **Model failure fallback**: with a non-empty `modelChain`, candidates are tried in order and the next is used **only on model-level failure** (`create` throws / `whenIdle` `runtime-error` / empty body); `timeout`, `cancelled`, explicit `sessionId` resume, and explicit params override **do not fall back**. Failed attempts emit nothing (no duplicate text); total failure returns the last fixed code (no host path leak). When a fallback happens the result carries `fallbackUsed: true` and `attemptedModels:[…]`. Without `modelChain`, behavior is unchanged (backward compatible).
 - **File transfer security**: reuses `file-*` frames — name/size/sha256/chunk-count offer → 24KB raw chunks (32KB base64, under 64KB/frame) → receiver verifies SHA-256 and commits. Filenames reject any path separator and `..` (Chinese names allowed), 8MB cap, receiver accepts only the peer bound to the offer, manifest capped at 200; failures return fixed codes (`invalid-params` / `payload-too-large` / `checksum-mismatch` / `timeout` / `cancelled` / `runtime-error`) and never echo host paths.
 - **CLI**: `node cli.mjs [--base http://HOST:PORT] <command>` — `status/peers/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket`. `--base` defaults to `DSH_BASE`, then `http://127.0.0.1:3090`.
 
@@ -167,7 +171,8 @@ Federation used to live inside `dsh-remote-bridge` (on the `/ws/mobile` frame fa
 - **Defaults & peer policy** (issue IL4IK4 / `test/peer-policy.mjs`): blank or 0 port falls back to 43010, an empty allow list accepts all peers, the block list takes precedence, and `config` echoes the new `blockedPeers`. The hand-filled `name` field is gone (defaults to `peerId`); the panel shows the linking rules at the top and tags every field with `[UNIQUE]` / `[MATCH BOTH]` / `[LOCAL ONLY]` / `[LOCAL CREDENTIAL]`.
 - **Peers in prompt + `@` dispatch** (`test/member-environment.mjs`): environment collection limited to os/arch/language/runtime + tool names (no IP/path/hostname), hello-reported env stored on peer and exposed via `/federation/peers`, `systemPrompt.section` (peer roster) + `federation_dispatch` tool registration, client `@` source (candidates/serialize/matchEnter source assertions).
 - **Hard-inject rollback fix** (local issue record, `test/member-environment.mjs` + `test/entry-slot.mjs`): 0.0.9 put non-baseline `inputTriggers` in static inject, so on DSH 0.3.0-rc.3 the whole package failed to activate and rolled back to 0.0.7. Now client uses `inject:['slots']` + `ctx.inject(['inputTriggers'], …)`, Host uses `ctx.inject(['systemPrompt','tools'], …)` for dynamic waiting; assertions check static inject excludes inputTriggers and no optional-chain access to undeclared inject. Verified running version 0.3.0-rc.3 and no inputTriggers in the Client service catalog (`cordis_inspect`).
-- **Full suite**: 22 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, entry-slot, file-transfer, git-rendezvous, hardening, iroh, iroh-download, iroh-fullmesh, **member-environment**, mesh, owner-from-token, package-consistency, peer-policy, reconnect, reliability, rendezvous, room-store).
+- **Default-model multi-select + fallback** (`test/model-fallback.mjs`, issue recorded locally because the Gitee token is expired): A's `create` throw / `whenIdle` runtime-error / empty body falls back in `modelChain` order to B; timeout / cancelled / explicit sessionId resume / explicit params override do not fall back; total failure returns a fixed code, failed attempts emit nothing; `/federation/models` groups by provider and returns `available=false` on absence; config echoes modelChain with whitelist validation. The model catalog uses the optional `ctx.get('modelController')` (falls back to `llm`), not static inject. Data source `ModelCatalog.groups` verified via `cordis_inspect` (0.3.0-rc.3).
+- **Full suite**: 23 e2e suites pass with EXIT=0 (bugfix-regressions, config-settings, context, e2e, encryption, enhancements, entry-slot, file-transfer, git-rendezvous, hardening, iroh, iroh-download, iroh-fullmesh, member-environment, mesh, model-fallback, owner-from-token, package-consistency, peer-policy, reconnect, reliability, rendezvous, room-store).
 - **Not verified**: REST host auth is a browser signed-cookie flow; with no browser control, the panel "Settings" tab rendering and save clicks were not verified in a real browser. Reported as-is, not faked with mocks.
 
 ## History

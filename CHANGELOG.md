@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **默认模型多选 + 模型故障自动回退**（2026-12-21）：设置面板新增「默认模型（按优先级回退）」多选项目——从内核 `modelController.catalog()` 按 provider 分组拉当前可用模型，用户勾选并排序（第 1 个主模型，后面依次回退）。新增有序配置 `modelChain`（`[{provider,model,reasoningEffort?}]`，0–8 项，空数组=单模型/宿主默认），新增 REST `/federation/models`（可选服务缺席时降级，不进静态 inject）。executor 按链尝试，仅在模型级失败（create 抛错 / whenIdle `runtime-error` / 空正文）时切下一个；`timeout`/`cancelled`/显式 `sessionId` 续接/单次显式 params 覆盖不回退；失败尝试不 emit、无重复正文，结果带 `fallbackUsed`。向后兼容：未配 `modelChain` 维持原单模型行为。回归 `test/model-fallback.mjs`。调查详见仓库 `调查报告/调查报告-默认模型多选与回退-20261221.md`。
+
 ## 0.0.10 (2026-12-21)
 
 - **修复 0.0.9 在 DSH 0.3.0-rc.3 上激活失败回滚到 0.0.7**（2026-12-21）：0.0.9 的 client 把非 baseline 服务 `inputTriggers` 写进静态 `inject`，该服务由 `dsh-client-ui-input-trigger` 插件动态注册、fiber 激活时尚未就绪，导致整包 activate 失败被回滚。改为 `inject: ['slots']` 只保留 baseline 硬依赖，在 `apply` 内用 `ctx.inject(['inputTriggers'], …)` 动态等待——服务缺席只降级 `@` 派活，不阻塞插件激活。Host 侧 `systemPrompt`/`tools` 同样由可选链 `ctx.systemPrompt?.section` 改为 `ctx.inject(['systemPrompt','tools'], …)` 动态等待，修复「功能加载成功却不生效」。`engines.dsh` 不变（版本检查本就通过，问题在激活阶段）。回归 `test/member-environment.mjs` + `test/entry-slot.mjs` 断言静态 inject 不再含 inputTriggers、改用 ctx.inject。

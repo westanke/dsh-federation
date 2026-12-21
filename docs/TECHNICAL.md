@@ -21,6 +21,7 @@
     provider: deepseek-official
     model: deepseek-flash
     reasoningEffort: low
+    modelChain: []          # 有序模型回退链 [{provider,model,reasoningEffort?}]，第 1 个主模型不可用自动切下一个；空=单模型/宿主默认
     cwd: ''
     timeoutMs: 90000
     invokeStoreDir: ''      # 派活历史：填目录=JSONL 落盘；留空=仅内存
@@ -75,8 +76,9 @@
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/federation/model` | 查看当前默认模型 |
-| POST | `/federation/model` | `{provider?, model?, reasoningEffort?}` 调整默认，无需重载插件 |
+| GET | `/federation/model` | 查看当前默认模型 + `modelChain` |
+| POST | `/federation/model` | `{provider?, model?, reasoningEffort?}` 调整单模型默认，无需重载插件 |
+| GET | `/federation/models` | 可用模型目录：按 provider 分组（`modelController.catalog()` 优先，`llm` 降级）；可选服务缺席时 `available=false`，面板降级手填。注册在 daemon 早退之前，未配置也能读 |
 | POST | `/federation/file/send` | `{target, path}` 读本机文件发送（大文件走这条）；或 `{target, name, content}` 传 base64 小内容（请求体上限 64KB） |
 | GET | `/federation/file/list` | 收到的文件列表（名字/大小/sha256/来源/时间），来源元数据写 `manifest.json`，重启可读 |
 | GET | `/federation/file/download?name=` | 下载收到的文件（二进制） |
@@ -100,6 +102,8 @@
 - **能力级 ACL**：`peerCapabilities` 按 peerId 限制可派能力。未列出的 peer 不限制（向后兼容），显式空数组拒绝全部；出站与入站双向执法。
 - **离线队列**：`queueOffline: true` 时目标离线派活入队并保持 promise 挂起；对端上线发 hello 时自动 flush，超时收敛成 `{ok:false, code:'timeout', queued:true}`。
 - **会话上下文**：`params.sessionId` 复用 agent session（安全字符集 `[A-Za-z0-9_-]{1,128}`，非法值退化为新 UUID）；`params.context` 显式历史消息（string 或 `{role,text|content}`，最多 20 条 / 单条 2000 字 / 总量 16000 字）；`params.model/provider/reasoningEffort` 单次覆盖。派活结果回带 `sessionId/model/provider/reasoningEffort/contextChars/resumed`。
+- **模型选择优先级**：单次显式 `params.provider/model/reasoningEffort` > `modelChain`（有序）> 单模型 `provider/model` > 宿主默认。
+- **模型故障回退**：`modelChain` 非空时按顺序尝试，**仅在模型级失败**（`create` 抛错 / `whenIdle` 的 `runtime-error` / 空正文）切下一个；`timeout`、`cancelled`、显式 `sessionId` 续接、单次显式 params 覆盖**不回退**。失败尝试不 emit、无重复正文；全部失败回最后一个固定码（不回显宿主路径）。发生回退时结果带 `fallbackUsed: true` 与 `attemptedModels:[…]`。未配 `modelChain` 时行为与旧版一致（向后兼容）。
 - **文件传输安全**：复用联邦 `file-*` 帧，name/size/sha256/分片数 offer → 24KB 原始分片（base64 32KB，单帧 < 64KB）→ 接收端校验 sha256 后落盘。文件名拒绝任何路径分隔符与 `..`（中文名允许），单文件上限 8MB，接收端只认 offer 绑定的来源 peer，manifest 有界 200 条；失败只回固定码（`invalid-params` / `payload-too-large` / `checksum-mismatch` / `timeout` / `cancelled` / `runtime-error`），不回显宿主路径。
 - **CLI**：`node cli.mjs [--base http://HOST:PORT] <command>`，支持 `status/peers/health/diagnostics/invoke/stream/cancel/batch/room/history/audit/model/file/ticket`。`--base` 默认读 `DSH_BASE`，再退回 `http://127.0.0.1:3090`。
 
@@ -167,7 +171,8 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **默认值与节点策略**（issue IL4IK4 / `test/peer-policy.mjs`）：端口留空或 0 取默认 43010、白名单空数组放行所有 peer、黑名单优先拒绝、`config` 回显新增 `blockedPeers`；面板去掉手填 `name`（默认取 `peerId`），顶部加联机规则说明、每个字段带【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标记。
 - **成员引进 prompt + `@` 派活**（`test/member-environment.mjs`）：环境采集只含 os/arch/language/runtime + 工具名（不含 IP/路径/主机名）、hello 上报 env 存 peer 并暴露给 `/federation/peers`、`systemPrompt.section`（成员清单）+ `federation_dispatch` 工具注册、client 注册 `@` source（candidates/serialize/matchEnter 源码断言）。
 - **inject 硬依赖回滚修复**（issue 本地留档，`test/member-environment.mjs` + `test/entry-slot.mjs`）：0.0.9 把非 baseline 的 `inputTriggers` 写进静态 inject，在 DSH 0.3.0-rc.3 上激活时服务未就绪而整包回滚到 0.0.7。改为 client `inject:['slots']` + `ctx.inject(['inputTriggers'], …)`、Host `ctx.inject(['systemPrompt','tools'], …)` 动态等待；断言静态 inject 不含 inputTriggers、不使用未声明 inject 的可选链。实测运行版本 0.3.0-rc.3、Client 服务目录无 inputTriggers（`cordis_inspect`）。
-- **全量**：22 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / **member-environment** / mesh / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
+- **默认模型多选 + 回退**（`test/model-fallback.mjs`，issue 因 Gitee token 失效本地留档）：A 的 `create` 抛错 / `whenIdle` runtime-error / 空正文按 `modelChain` 顺序回退到 B；timeout / cancelled / 显式 sessionId 续接 / 单次 params 覆盖不回退；全失败回固定码、失败不 emit；`/federation/models` 按 provider 分组、缺席 `available=false` 降级；config 回显 modelChain + 白名单校验。模型目录走可选服务 `ctx.get('modelController')`（缺席降级 `llm`），不进静态 inject。数据源 `ModelCatalog.groups` 经 `cordis_inspect` 核对（0.3.0-rc.3）。
+- **全量**：23 套 e2e 全绿、退出码 0（bugfix-regressions / config-settings / context / e2e / encryption / enhancements / entry-slot / file-transfer / git-rendezvous / hardening / iroh / iroh-download / iroh-fullmesh / member-environment / mesh / model-fallback / owner-from-token / package-consistency / peer-policy / reconnect / reliability / rendezvous / room-store）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

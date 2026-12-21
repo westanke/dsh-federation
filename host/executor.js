@@ -15,10 +15,17 @@
  *   - params.sessionId：复用同一个 agent session id，让内核侧保留的多轮历史生效（真正的续接）；
  *   - params.context：显式的历史消息数组，拼成有界文本注入本次消息（不依赖内核是否支持续接）。
  *
- * 模型三种粒度：
- *   - config.provider/model/reasoningEffort：插件级默认；
- *   - params.provider/model/reasoningEffort：单次派活覆盖（本次生效，不改全局）；
- *   - 都不填：用宿主默认（provider 缺省 deepseek-official，model 不指定）。
+  * 模型三种粒度：
+  *   - config.provider/model/reasoningEffort：插件级默认；
+  *   - params.provider/model/reasoningEffort：单次派活覆盖（本次生效，不改全局）；
+  *   - 都不填：用宿主默认（provider 缺省 deepseek-official，model 不指定）。
+  *   - config.modelChain（有序数组）：按序回退 —— 第 1 个主模型不可用时自动用下一个。
+  *
+  * 回退语义（用户 2026-12-21 定）：
+  *   - 候选来源优先级：单次显式 params.provider/model > config.modelChain > 单模型默认。
+  *   - 仅在「模型级失败」（create 抛错、whenIdle 的 runtime-error、空正文）时切下一个；
+  *     timeout / cancelled / 显式 sessionId 续接不回退（避免重复烧 token、破坏会话语义）。
+  *   - emit 只在最终成功的那次调用（失败尝试不 emit，杜绝重复正文）。
  *
  * 安全：失败只回固定码（FedFailureCode），绝不把内核错误文本（可能含宿主绝对路径）
  * 透给对端；sessionId 只接受安全字符集，上下文条数/字符有硬上限。
@@ -117,10 +124,88 @@ export function createAgentExecutor(ctx, options = {}) {
   const defaultProvider = options.provider ?? 'deepseek-official'
   const defaultModel = options.model ?? ''
   const defaultEffort = options.reasoningEffort ?? ''
+  // 有序模型回退链；非法项在入口过滤，保证每项 provider/model 为短字符串。
+  const fallbackChain = Array.isArray(options.modelChain)
+    ? options.modelChain.filter(item => item && typeof item.provider === 'string'
+      && item.provider.trim() && typeof item.model === 'string' && item.model.trim())
+      .map(item => ({
+        provider: item.provider.trim().slice(0, 64),
+        model: item.model.trim().slice(0, 64),
+        ...(typeof item.reasoningEffort === 'string' && item.reasoningEffort.trim()
+          ? { reasoningEffort: item.reasoningEffort.trim().slice(0, 32) } : {}),
+      }))
+    : []
   const cwd = options.cwd ?? ''
   const timeoutMs = Number(options.timeoutMs) || 90000
   const capabilities = Array.isArray(options.capabilities) ? options.capabilities : [CAPABILITY]
   const meta = cwd ? { cwd } : {}
+
+  // 尝试单个模型：返回 { outcome, retryable }。retryable=true 表示是模型级失败、可切下一个。
+  // 不在此处 emit：由 run 的成功分支统一 emit，避免失败重试留下重复正文。
+  async function attempt(selection, { prompt, contextText, resumeSessionId, signal }) {
+    const { provider, model, reasoningEffort } = selection
+    const agentOptions = {
+      provider,
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    }
+    const sessionId = resumeSessionId || crypto.randomUUID()
+    const messageText = contextText
+      ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
+      : prompt
+
+    let agent
+    try {
+      agent = await ctx.agentLoop.create(sessionId, agentOptions, meta)
+    } catch {
+      return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
+    }
+
+    try {
+      const userMessage = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: messageText }],
+      }
+      agent.followup(userMessage)
+      const abortIfNeeded = () => {
+        if (!signal?.aborted) return
+        try {
+          if (typeof agent.abort === 'function') agent.abort()
+          else ctx.agentLoop?.abort?.(agent.id)
+        } catch { /* 尽力而为 */ }
+      }
+      let timeoutTimer
+      try {
+        await Promise.race([
+          agent.whenIdle(),
+          new Promise((_, reject) => {
+            timeoutTimer = setTimeout(() => reject(new Error('agent-timeout')), timeoutMs)
+          }),
+          signal ? new Promise((_, reject) => {
+            if (signal.aborted) return reject(new Error('agent-cancelled'))
+            signal.addEventListener('abort', () => reject(new Error('agent-cancelled')), { once: true })
+          }) : new Promise(() => {}),
+        ]).catch(err => {
+          abortIfNeeded()
+          throw err
+        })
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+      }
+
+      const events = typeof agent.session?.ownEvents === 'function' ? agent.session.ownEvents() : []
+      const text = extractAssistantText(events)
+      if (!text) return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
+      return { outcome: { ok: true, result: { text, sessionId: agent.id } }, retryable: false }
+    } catch (err) {
+      const code = err?.message === 'agent-timeout' ? 'timeout'
+        : err?.message === 'agent-cancelled' ? 'cancelled' : 'runtime-error'
+      // 只有 runtime-error（模型调用失败）可回退；timeout/cancelled 不回退。
+      return { outcome: { ok: false, code }, retryable: code === 'runtime-error' }
+    }
+  }
 
   return {
     async run(request, emit, signal) {
@@ -135,99 +220,66 @@ export function createAgentExecutor(ctx, options = {}) {
         return { ok: false, code: 'invalid-params' }
       }
 
-      // 本次覆盖 > 插件默认；缺省 provider 保持 deepseek-official，model 不指定则走宿主默认。
-      const model = override(params.model, 64) || defaultModel
-      const provider = override(params.provider, 64) || defaultProvider
-      const reasoningEffort = override(params.reasoningEffort, 32) || defaultEffort
-      const agentOptions = {
-        provider,
-        ...(model ? { model } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {}),
+      // 候选来源优先级：单次显式 params > modelChain > 单模型默认。
+      // 显式 sessionId 的续接会话不回退（保持会话语义），只用第 1 个候选。
+      const resumeSessionId = safeSessionId(params.sessionId)
+      const explicitProvider = override(params.provider, 64)
+      const explicitModel = override(params.model, 64)
+      const explicitEffort = override(params.reasoningEffort, 32)
+      let candidates
+      if (explicitProvider || explicitModel || explicitEffort) {
+        candidates = [{
+          provider: explicitProvider || defaultProvider,
+          ...(explicitModel || defaultModel ? { model: explicitModel || defaultModel } : {}),
+          ...(explicitEffort || defaultEffort ? { reasoningEffort: explicitEffort || defaultEffort } : {}),
+        }]
+      } else if (fallbackChain.length) {
+        candidates = fallbackChain
+      } else {
+        candidates = [{
+          provider: defaultProvider,
+          ...(defaultModel ? { model: defaultModel } : {}),
+          ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}),
+        }]
       }
+      if (resumeSessionId) candidates = candidates.slice(0, 1)
 
-      // 会话续接 + 显式历史上下文（两者可并用）。
-      const sessionId = safeSessionId(params.sessionId) || crypto.randomUUID()
       const contextText = buildContextText(params.context)
-      const messageText = contextText
-        ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
-        : prompt
-
-      let agent
-      try {
-        agent = await ctx.agentLoop.create(sessionId, agentOptions, meta)
-      } catch {
-        return { ok: false, code: 'runtime-error' }
+      let lastOutcome = { ok: false, code: 'runtime-error' }
+      for (let i = 0; i < candidates.length; i++) {
+        if (signal?.aborted) return { ok: false, code: 'cancelled' }
+        const selection = candidates[i]
+        const { outcome, retryable } = await attempt(selection, {
+          prompt, contextText, resumeSessionId, signal,
+        })
+        lastOutcome = outcome
+        if (outcome.ok) {
+          // 只在成功时 emit 正文（失败尝试不 emit，避免重复内容）。
+          const text = outcome.result.text
+          const chunkSize = 240
+          for (let j = 0; j < text.length; j += chunkSize) {
+            if (signal?.aborted) return { ok: false, code: 'cancelled' }
+            emit({ kind: 'chunk', text: text.slice(j, j + chunkSize) })
+          }
+          return {
+            ok: true,
+            result: {
+              text,
+              sessionId: outcome.result.sessionId,
+              empty: false,
+              capabilities,
+              model: selection.model || null,
+              provider: selection.provider,
+              reasoningEffort: selection.reasoningEffort || null,
+              contextChars: contextText.length,
+              resumed: !!resumeSessionId,
+              ...(i > 0 ? { fallbackUsed: true, attemptedModels: candidates.slice(0, i + 1).map(c => `${c.provider}/${c.model}`) } : {}),
+            },
+          }
+        }
+        if (!retryable || i === candidates.length - 1) break
       }
-
-      try {
-        const userMessage = {
-          id: crypto.randomUUID(),
-          role: 'user',
-          source: { kind: 'user' },
-          content: [{ type: 'text', text: messageText }],
-        }
-        agent.followup(userMessage)
-        // 端到端超时 + 取消：agent 卡住不能让 pending 悬挂；取消则尽快收敛。
-        // 底层 agent 若支持 abort()/cancel()，取消时顺手中止，避免继续烧 token。
-        const abortIfNeeded = () => {
-          if (!signal?.aborted) return
-          try {
-            // 不要再用 ??：abort() 返回 void 时右侧仍会执行，造成同一 agent 双重中止。
-            if (typeof agent.abort === 'function') agent.abort()
-            else ctx.agentLoop?.abort?.(agent.id)
-          } catch { /* 尽力而为 */ }
-        }
-        let timeoutTimer
-        try {
-          await Promise.race([
-            agent.whenIdle(),
-            new Promise((_, reject) => {
-              timeoutTimer = setTimeout(() => reject(new Error('agent-timeout')), timeoutMs)
-            }),
-            signal ? new Promise((_, reject) => {
-              if (signal.aborted) return reject(new Error('agent-cancelled'))
-              signal.addEventListener('abort', () => reject(new Error('agent-cancelled')), { once: true })
-            }) : new Promise(() => {}),
-          ]).catch(err => {
-            abortIfNeeded()
-            throw err
-          })
-        } finally {
-          // 正常完成时也必须清掉超时定时器，否则它会长期占住事件循环（进程无法干净退出）。
-          if (timeoutTimer) clearTimeout(timeoutTimer)
-        }
-
-        const events = typeof agent.session?.ownEvents === 'function' ? agent.session.ownEvents() : []
-        const text = extractAssistantText(events)
-        if (!text) return { ok: false, code: 'runtime-error' }
-
-        // 结果分块 emit（内容真实，非逐 token 流式；与 bridge 版一致）。
-        const chunkSize = 240
-        for (let i = 0; i < text.length; i += chunkSize) {
-          if (signal?.aborted) return { ok: false, code: 'cancelled' }
-          emit({ kind: 'chunk', text: text.slice(i, i + chunkSize) })
-        }
-        return {
-          ok: true,
-          result: {
-            text,
-            sessionId: agent.id,
-            empty: false,
-            capabilities,
-            model: model || null,
-            provider,
-            reasoningEffort: reasoningEffort || null,
-            contextChars: contextText.length,
-            resumed: params.sessionId !== undefined && safeSessionId(params.sessionId) !== '',
-          },
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          code: err?.message === 'agent-timeout' ? 'timeout'
-            : err?.message === 'agent-cancelled' ? 'cancelled' : 'runtime-error',
-        }
-      }
+      return lastOutcome
     },
   }
 }
