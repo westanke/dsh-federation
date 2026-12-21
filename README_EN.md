@@ -1,6 +1,22 @@
-# dsh-federation
+# Federation dsh-federation
 
-Connect multiple DSH servers into one network so they can **dispatch work to each other, exchange messages, and transfer files**. Self-contained — no dependency on `dsh-remote-bridge`.
+[![npm](https://img.shields.io/npm/v/dsh-federation)](https://www.npmjs.com/package/dsh-federation)
+[![Gitee](https://img.shields.io/badge/Gitee-master-orange)](https://gitee.com/westanke/dsh-federation)
+[![GitHub](https://img.shields.io/badge/GitHub-mirror-lightgrey)](https://github.com/westanke/dsh-federation)
+[![license](https://img.shields.io/badge/license-original-blue)](LICENSE)
+
+[中文](README.md)
+
+Connect multiple DSH servers into one network so they can **dispatch work to each other, exchange messages, and transfer files**. Self-contained — no dependency on `dsh-remote-bridge`. Every host both serves and dials all others in full mesh; works behind NAT.
+
+**Tags**: `dsh-plugin` · `federation` · `agent` · `iroh` · `cross-host` · `dispatch` · `multi-host`
+
+## What it does
+
+- **Dispatch**: hand tasks to a remote DSH agent for real execution; results flow back. Supports cancel, streaming, batch, history, and session resume.
+- **Messages**: room broadcast, multi-node full mesh, end-to-end encryption.
+- **Files**: cross-host chunked transfer, SHA-256 verified before commit.
+- **Cross-subnet**: iroh tunnel / rendezvous / private Git repo ticket exchange — works behind NAT.
 
 ## Install
 
@@ -63,18 +79,38 @@ Connect multiple DSH servers into one network so they can **dispatch work to eac
 
 Once configured, go back to the Federation Network tab; when the peer shows up you can dispatch work. A `peerId` is required to enable.
 
-## What it does
+## Usage
 
-- **Dispatch**: hand tasks to a remote DSH agent for real execution; results flow back. Supports cancel, streaming, batch, history, and session resume.
-- **Messages**: room broadcast, multi-node full mesh, end-to-end encryption.
-- **Files**: cross-host chunked transfer, SHA-256 verified before commit.
-- **Cross-subnet**: iroh tunnel / rendezvous / private Git repo ticket exchange — works behind NAT; every host serves and dials all others in full mesh.
+Once both ends are configured and the peer shows online in the Federation Network tab:
+
+### Dispatch (most common)
+1. Plugins page → **Federation Network** tab → **Dispatch** section.
+2. Pick an online peer from the node list (green status dot); the list refreshes every 5s.
+3. Enter the task; optionally fill "context" and "model"; click **Dispatch**.
+4. Results stream back chunk by chunk; click **Cancel** to abort an in-flight task at any time.
+5. The same section offers dispatch history and batch dispatch.
+
+### @ dispatch from a chat session (no panel needed)
+Type `@` in any DSH chat composer — federation peers appear as candidates (with an environment brief); picking one inserts it into the prompt. A whole line like `@peer task` dispatches directly to that peer, bypassing the local agent (same mechanism as `/goal`).
+
+### Room broadcast
+**Room** section: enter a message, optionally target one peer, click send to broadcast to all online peers (or send to one). Messages refresh every 3s; multiple rooms supported.
+
+### File transfer
+**Files** section: enter a local file path + target peer, click send; cross-host chunked transfer, SHA-256 verified, committed to the peer's `fileTransferDir`. Received files can be downloaded/deleted from the list.
+
+### CLI (optional)
+`cli.mjs` supports `status / peers / health / diagnostics / invoke / stream / cancel / batch / room / history / audit / model / file / ticket`, defaulting to `http://127.0.0.1:3090` (override with `DSH_BASE`).
 
 ## Docs
 
 - [Technical reference](docs/TECHNICAL.en.md) — config fields, REST endpoints, architecture, verification status, cross-subnet details.
 - [Panel overview](docs/DETAIL.md) — what the plugins-page tab panel looks like.
 - [中文](README.md)
+
+## Contribute
+
+Issues and PRs welcome: Gitee main https://gitee.com/westanke/dsh-federation , GitHub mirror https://github.com/westanke/dsh-federation . Open an issue before fixing a bug; reports and public text state facts only.
 
 ## License
 

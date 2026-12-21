@@ -1,6 +1,22 @@
-# dsh-federation
+# 联邦协同 dsh-federation
 
-把多台 DSH 服务端拉进一个协同网络：**互相派活、互相通信、互传文件**。自包含，不依赖 `dsh-remote-bridge`。
+[![npm](https://img.shields.io/npm/v/dsh-federation)](https://www.npmjs.com/package/dsh-federation)
+[![Gitee](https://img.shields.io/badge/Gitee-master-orange)](https://gitee.com/westanke/dsh-federation)
+[![GitHub](https://img.shields.io/badge/GitHub-mirror-lightgrey)](https://github.com/westanke/dsh-federation)
+[![license](https://img.shields.io/badge/license-original-blue)](LICENSE)
+
+[English](README_EN.md)
+
+把多台 DSH 服务端拉进一个协同网络：**互相派活、互相通信、互传文件**。自包含，不依赖 `dsh-remote-bridge`；每台主机同时 serve + 拨号其他所有节点，两两全互联，NAT 后也能连。
+
+**标签**：`dsh-plugin` · `federation` · `agent` · `iroh` · `cross-host` · `派活` · `多机协同` · `远程执行`
+
+## 能干什么
+
+- **派活**：把任务交给对端 DSH agent 真跑，结果回流；支持取消、流式、批量、历史、会话续接。
+- **通信**：房间广播，多节点两两互联（mesh），端到端加密。
+- **传文件**：跨主机分片传输，sha256 校验后落盘。
+- **跨网段**：iroh 隧道 / 会合服务 / 私有 Git 仓库交换 ticket，NAT 后也能连。
 
 ## 安装
 
@@ -63,18 +79,38 @@
 
 配好后回到「联邦网络」tab，能看到对端节点即可派活。`peerId` 填了才启用。
 
-## 能干什么
+## 使用方法
 
-- **派活**：把任务交给对端 DSH agent 真跑，结果回流；支持取消、流式、批量、历史、会话续接。
-- **通信**：房间广播，多节点两两互联（mesh），端到端加密。
-- **传文件**：跨主机分片传输，sha256 校验后落盘。
-- **跨网段**：iroh 隧道 / 会合服务 / 私有 Git 仓库交换 ticket，NAT 后也能连；每台主机同时 serve + 拨号其他所有节点，两两全互联。
+两端都配好、能在「联邦网络」tab 看到在线节点后：
+
+### 派活（最常用）
+1. 插件页 → **联邦网络** tab → **派活** 分区。
+2. 节点列表里选一个在线节点（状态点绿色）；列表每 5 秒刷新。
+3. 填任务描述，可选填「上下文」和「模型」，点 **派活**。
+4. 结果以流式文本逐段返回；可随时点 **取消** 中止在途任务。
+5. 同一分区可查派活历史、批量派活。
+
+### 会话里 @ 派活（不用打开面板）
+在任意 DSH 会话输入框敲 `@`，候选里会出现联邦成员（带环境简报）；选中后成员信息进入 prompt。整行输入 `@成员名 任务` 回车，直接派给该成员、不走本地 agent（机制同 `/goal`）。
+
+### 房间广播
+**房间** 分区：填消息、可选指定目标节点，点发送即广播给所有在线节点（或单发）。消息每 3 秒刷新，支持多房间。
+
+### 传文件
+**文件** 分区：填本机文件路径 + 目标节点，点发送；跨主机分片传输、sha256 校验后落到对端 `fileTransferDir`。收到的文件在列表里可下载/删除。
+
+### 命令行（可选）
+`cli.mjs` 支持 `status / peers / health / diagnostics / invoke / stream / cancel / batch / room / history / audit / model / file / ticket`，默认连 `http://127.0.0.1:3090`（可用 `DSH_BASE` 覆盖）。
 
 ## 文档
 
 - [技术参考](docs/TECHNICAL.md)——配置字段、REST 端点、架构、验证状态、跨网段细节。
 - [面板说明](docs/DETAIL.zh.md)——插件页 tab 面板长什么样。
 - [English](README_EN.md)
+
+## 一起参与
+
+欢迎提 issue / PR：Gitee 主仓 https://gitee.com/westanke/dsh-federation ，GitHub 镜像 https://github.com/westanke/dsh-federation 。改 bug 先开 issue；报告与公开文本只写事实。
 
 ## 许可
 
