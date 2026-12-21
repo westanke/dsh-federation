@@ -118,12 +118,13 @@ async function testExecutor() {
     },
   }, emit)
   assert.equal(resumed.ok, true)
-  assert.equal(traces.creates[1].id, 'sess-42', 'sessionId 应续接')
+  // 派活会话强制 fed- 前缀（防显式 sessionId 绕过工具层二次转派守卫），续接语义仍保留原 id
+  assert.equal(traces.creates[1].id, 'fed-sess-42', 'sessionId 应续接并强制 fed- 前缀')
   assert.equal(traces.creates[1].options.model, 'override-model', '单次覆盖默认模型')
   const msg = traces.followups[1].message.content[0].text
   assert.ok(msg.includes('[assistant] previous answer'), '历史应注入消息')
   assert.ok(msg.includes('当前任务：\nnext'), '当前任务保留')
-  assert.equal(resumed.result.sessionId, 'sess-42')
+  assert.equal(resumed.result.sessionId, 'fed-sess-42')
   assert.equal(resumed.result.model, 'override-model')
   assert.equal(resumed.result.resumed, true)
   assert.ok(resumed.result.contextChars > 0)
@@ -178,11 +179,11 @@ async function testRest() {
     const done = events.find(e => e.kind === 'done')
     assert.equal(done.ok, true)
     assert.equal(done.model, 'single-model')
-    assert.equal(done.sessionId, 'sess-rest')
+    assert.equal(done.sessionId, 'fed-sess-rest')
     assert.equal(done.resumed, true)
     assert.ok(done.contextChars > 0)
     assert.equal(lastCreateB().options.model, 'single-model')
-    assert.equal(lastCreateB().id, 'sess-rest')
+    assert.equal(lastCreateB().id, 'fed-sess-rest')
 
     const diag = await call(routesA, '/federation/diagnostics')
     assert.ok(diag.checks.some(c =>

@@ -90,3 +90,15 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 
 `modelChain` 回退原实现每个候选都 `agentLoop.create(sessionId = fed-UUID)`——没有显式 sessionId 时每次回退都生成新 UUID，模型执行力不行时切下一个等于新开一个派活会话，用户在对端看不到同一会话的延续。内核其实有正统 API：`agent.model.select({provider,model,reasoningEffort})`（`@deepseek-ai/dsh-agent` 的 `AgentModel.select`，会话投影 `model/selection` 持久化，`installModelSelection` 自动插 `[model changed: …]` 提示；内核 `selectModel` 命令也走这条）。0.0.17 改为：整个回退循环固定一个 sessionId；agent 已建成就 `select` 切模型 + `followup` 重投同一任务，不重新 create；create 失败（无 agent 可复用）才用同一 sessionId 重建；老内核无 `select` 时降级重建并标 `degradedSelect`。goal guard 提到 run 层只装一次（闭包读 state.agent，重建后自动指向新 agent）。回执增 `sameSession: true`、`modelSwitches:[…]`。回退语义不变（仅模型级失败回退、timeout/cancelled/续接/单次覆盖不回退、失败不 emit、固定码不回显路径）。回归 `test/model-fallback.mjs` 强制断言 create 只 1 次、select 记录、全程 sessionId 一致。
 
+### 显式 sessionId 能绕过 fed- 守卫形成回环
+
+工具层唯一硬闸是 `exec.agent.id.startsWith('fed-')`（`index.js`），而 executor 原先把外部传入的合法 `sessionId` 原样使用、不加 `fed-` 前缀（`host/executor.js`）。REST `/federation/invoke` 的 `params.sessionId` 可任意指定，于是被派活方拿一个非 `fed-` 会话，工具守卫失效，可再派回原节点形成 A→B→A 死循环；大小写变体 `FED-x` 同样绕过。0.0.18 修复：executor 对派活会话**强制** `fed-` 前缀（外部显式 sid 也加，已是 fed- 前缀含大小写则不重复加），工具守卫改 `/^fed-/i.test(sessionId)` 且 `exec.agent` 缺失 fail-closed。FED_GUARD 同时明禁派生 subagent（软约束，内核侧硬继承需另行配合）。回归 `test/loop-guard.mjs`。
+
+### inflight 重复静默丢弃 = 重试饥饿环
+
+`host/daemon.js` 入站幂等：`check(key)` 对 inflight 返回 null，`begin(key)` 因记录已存在返回 false，原实现直接 `return` 且不发任何帧。派活方在长任务窗口（可达数分钟）拿不到回执，只能等自己 90s 超时再重试，形成「重试→丢弃→超时→重试」饥饿环。0.0.18 改为：inflight 重复挂起等待首次结算后重放（带 invokeTimeoutMs 上限防悬挂），结算落表即唤醒所有等待者；close 时也唤醒避免悬挂。幂等结算记录保存并回放绝对时间字段，失败重放不再只剩 code。回归 `test/retry-inflight.mjs` + `test/idempotency.mjs`。
+
+### degradedSelect 回退让 goal guard 永久失效
+
+模型回退里 `agent.model.select()` 失败（老内核无 select）时把 `state.agent` 置 null 重建，但 goal guard 的 `liveAgent.id !== state.agent.id` 判断因此恒真，旧 agent 的 armed goal 无人 disarm → goal-round-driver 反复续跑。0.0.18 在置 null 前先 `disarm` 旧 agent。回归 `test/goal-guard-degraded.mjs`。另修 `host/local-transport.js` 固定 1s 重连为指数退避 250ms→30s；`host/daemon.js` 的 `this.options.logger`（constructor 从未赋值 `this.options`）改为 `this.logger`；`test/reliability.mjs` 的 `seenInbound` 恒为 0 假绿改为读 `idem.stats().size`。
+

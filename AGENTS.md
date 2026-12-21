@@ -185,6 +185,11 @@ test/*.mjs               ← e2e（17 套）
 - `会话进度只能等回执，卡住就两眼一抹黑` — federation 原是单向 push（只回 `invoke-event`/`invoke-done`），对端 agent 卡死时派活方只见 `pending`。0.0.17 加 `invoke-status`/`invoke-status-resp` daemon 层 pull 帧：对端 daemon **从在途表直接答**，绕开 agent 会话。`taskProgress` 旁路表 + `statusSnapshot()` + `queryStatus(target,callId,timeoutMs)`，快照带绝对时间 `startedAt`/`elapsedMs`、不回显路径；能力位 `status-v1` 只增不撤。入口：`federation_status` 工具 / REST `/federation/status` / CLI `progress`。旧版对端不认帧 → `timeout`，peer 离线 → `peer-not-found`。回归 `test/status.mjs`。
 - `模型回退别新开会话` — `modelChain` 回退原实现每个候选都 `create(sessionId=fed-UUID)`，模型执行力不行时切下一个等于新开派活会话。0.0.17 改为整个回退循环固定 sessionId：agent 已建成用内核 `agent.model.select({provider,model,reasoningEffort})` 在当前会话切模型 + `followup` 重投，不重新 create（内核自动插 `[model changed: …]`、历史连续）；create 失败才用同一 sessionId 重建，老内核无 select 降级重建标 `degradedSelect`。goal guard 提到 run 层只装一次（闭包读 state.agent）。回执带 `sameSession:true`/`modelSwitches:[…]`。回归 `test/model-fallback.mjs`（断言 create 1 次 / select 记录 / sessionId 一致）。
 
+- `显式 sessionId 绕过 fed- 守卫` — 工具层唯一硬闸是 `exec.agent.id.startsWith('fed-')`，executor 原先把外部 sid 原样用 → 被派活方拿非 fed- 会话再派回原节点形成 A→B→A。0.0.18 executor 强制 `fed-` 前缀（外部 sid 也加、大小写变体不重复加），工具守卫 `/^fed-/i` + `exec.agent` 缺失 fail-closed，FED_GUARD 明禁派生 subagent。回归 `test/loop-guard.mjs`。
+- `inflight 重复静默丢弃 = 重试饥饿环` — `daemon.js` 幂等 `begin(key)` 失败时原实现静默 `return` 不发帧，派活方等自己超时再重试成环。0.0.18 改挂起等结算后重放（带上限）+ close 唤醒；幂等结算记录回放绝对时间。回归 `test/retry-inflight.mjs`。
+- `degradedSelect 让 goal guard 失效` — 模型回退 select 失败时把 `state.agent` 置 null，guard 的 `liveAgent.id !== state.agent.id` 恒真，旧 agent 的 armed goal 永久残留续跑。0.0.18 置 null 前先 disarm 旧 agent。回归 `test/goal-guard-degraded.mjs`。
+- `重连固定间隔 = 风暴 / 假绿断言` — `local-transport.js` 固定 1s 重连改指数退避 250ms→30s；`daemon.js` `this.options.logger`（constructor 从未赋值 `this.options`）改 `this.logger`；`test/reliability.mjs` 读恒为 0 的 `seenInbound` 是假绿，改读 `idem.stats().size`。
+
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
 ---

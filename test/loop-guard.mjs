@@ -20,7 +20,7 @@ assert.ok(exec.includes('严禁调用 federation_dispatch'), '任务正文应注
 assert.ok(exec.includes('FED_GUARD'), '应有 FED_GUARD 约束块')
 
 // 2. 工具硬拦截静态契约
-assert.ok(index.includes("sessionId.startsWith('fed-')"), '工具应检查 fed- 前缀')
+assert.ok(index.includes('/^fed-/i.test(sessionId)'), '工具应检查 fed- 前缀（大小写不敏感）')
 assert.ok(index.includes('dispatch-loop-guard'), '应返回 dispatch-loop-guard 固定码')
 
 // 3. 运行 executor 验证 sessionId 前缀与正文约束
@@ -53,4 +53,19 @@ seenId = ''
 await ex.run({ callId: 'c2', capability: 'agent', params: { prompt: 'next', sessionId: 'fed-abc' } }, () => {})
 assert.equal(seenId, 'fed-abc', '已有 fed- 前缀的 sessionId 不应重复加')
 
-console.log('PASS loop-guard：fed- 前缀 + 正文约束 + 工具硬拦截 + 续接不重复加前缀')
+// 5. 【防绕过】外部显式非 fed- sessionId 必须强制加前缀，否则工具层守卫失效形成 A→B→A 回环
+seenId = ''
+await ex.run({ callId: 'c3', capability: 'agent', params: { prompt: 'next', sessionId: 'custom-session' } }, () => {})
+assert.equal(seenId, 'fed-custom-session', '外部 sessionId 应强制加 fed- 前缀')
+
+// 6. 【防绕过】大小写变体不重复加前缀（工具守卫已改大小写不敏感）
+seenId = ''
+await ex.run({ callId: 'c4', capability: 'agent', params: { prompt: 'next', sessionId: 'FED-abc' } }, () => {})
+assert.equal(seenId, 'FED-abc', '已是 fed- 前缀（大小写不敏感）不重复加')
+
+// 7. 工具层守卫静态契约：大小写不敏感 + exec.agent 缺失 fail-closed + 禁派生子 agent + 幂等键
+assert.ok(index.includes('if (!sessionId || /^fed-/i.test(sessionId))'), '工具守卫应大小写不敏感且 fail-closed')
+assert.ok(exec.includes('严禁派生 subagent'), 'FED_GUARD 应禁派生子 agent 绕过')
+assert.ok(index.includes("idempotencyKey: { type: 'string'"), '工具 schema 应支持幂等键')
+
+console.log('PASS loop-guard：fed- 前缀 + 正文约束 + 工具硬拦截 + 显式 sid 强制前缀 + 大小写 + 幂等键')

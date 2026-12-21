@@ -88,11 +88,22 @@ export function attachFederationDaemon(setRuntime, daemon) {
 }
 
 /** 一次 room 广播的序号（对端按 (peerId, sequence) 去重）。 */
+/** 回执绝对时间字段：幂等重放同样带，不让失败只剩「多少秒」。 */
+const TIME_FIELDS = ['startedAt', 'startedAtText', 'endedAt', 'endedAtText', 'durationMs']
+const timeFieldsOf = record => {
+  const out = {}
+  for (const field of TIME_FIELDS) {
+    if (record?.[field] !== undefined) out[field] = record[field]
+  }
+  return out
+}
+
 export class FederationDaemon {
   constructor(options) {
     this.identity = options.identity
     this.transport = options.transport
     this.executor = options.executor ?? echoExecutor
+    this.logger = options.logger ?? (() => {})
     this.isPeerAllowed = options.isPeerAllowed ?? (() => true)
     /** 已知 peer：id → 最近一次 hello 的 FedPeer。 */
     this.peerTable = new Map()
@@ -105,6 +116,8 @@ export class FederationDaemon {
     this.taskProgress = new Map()
     /** 在途状态查询：requestId → {resolve, timer}；收到 invoke-status-resp 时兑现。 */
     this.statusRequests = new Map()
+    /** 幂等 inflight 等待者：key → wake[]；重复请求挂起等首次结算后重放，切断重试饥饿环。 */
+    this.inflightWaiters = new Map()
     /** 离线排队：callId → {target, request, emit, resolve, timer, queuedAt}。 */
     this.queuedInvokes = new Map()
     this.queueOffline = options.queueOffline === true
@@ -154,7 +167,7 @@ export class FederationDaemon {
     await this.transport.start((from, envelope) => {
       void this.onEnvelope(from, envelope).catch(err => {
         this.audit?.record('frame-invalid', { reason: 'handler-error', error: err?.message })
-        this.options.logger?.(`[federation] 处理帧失败: ${err?.message}`)
+        this.logger?.(`[federation] 处理帧失败: ${err?.message}`)
       })
     })
     this.started = true
@@ -419,6 +432,13 @@ export class FederationDaemon {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = undefined
     await this.fileTransfer?.close()
+    // 唤醒 inflight 等待者，避免 close 后同 key 重试永久悬挂。
+    for (const waiters of this.inflightWaiters.values()) {
+      for (const wake of waiters) {
+        try { wake() } catch { /* 清理容错 */ }
+      }
+    }
+    this.inflightWaiters.clear()
     for (const pending of this.pending.values()) pending.resolve({ ok: false, code: 'runtime-error' })
     this.pending.clear()
     this.taskProgress.clear()
@@ -579,10 +599,31 @@ export class FederationDaemon {
       this.audit?.record('invoke-idempotent-replay', { peer: from, callId: request.callId, key })
       done(replay.ok, replay.ok
         ? (replay.result === undefined ? {} : { result: replay.result })
-        : { code: replay.code })
+        : { code: replay.code, ...timeFieldsOf(replay) })
       return
     }
-    if (key && !this.idem.begin(key)) return // 仅剩 inflight 重复，静默丢弃（同旧去重语义）
+    if (key && this.idem.hasInflight(key)) {
+      // 同 key 重复落在 inflight 窗口：静默丢弃会让派活方等自己超时再重试，
+      // 形成「重试→丢弃→超时→重试」饥饿环。改为挂起等首次结算后重放（带上限防悬挂）。
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, this.invokeTimeoutMs)
+        timer.unref?.()
+        const waiters = this.inflightWaiters.get(key) || []
+        waiters.push(() => { clearTimeout(timer); resolve() })
+        this.inflightWaiters.set(key, waiters)
+      })
+      const after = this.idem.check(key)
+      if (after) {
+        done(after.ok, after.ok
+          ? (after.result === undefined ? {} : { result: after.result })
+          : { code: after.code, ...timeFieldsOf(after) })
+      } else {
+        // 超时或首次结算异常：回固定码，不给对端留悬挂。
+        done(false, { code: 'timeout' })
+      }
+      return
+    }
+    if (key && !this.idem.begin(key)) return
 
     // 运行时权限：高危能力按模式判定；default 待审批按超时默认拒绝收敛，无人值守不永久挂起。
     const peerHighRisk = this.peerPermissions[from]?.highRiskGranted === true
@@ -595,7 +636,7 @@ export class FederationDaemon {
         peer: from, callId: request.callId, reason: decision.reason,
       })
       done(false, { code: 'capability-forbidden' })
-      if (key) this.idem.settle(key, { ok: false, code: 'capability-forbidden' })
+      if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }); this.flushInflightWaiters(key) }
       return
     }
 
@@ -623,7 +664,7 @@ export class FederationDaemon {
         if (!verdict.allowed) {
           this.audit?.record('invoke-approval-timeout', { peer: from, callId: request.callId, key })
           done(false, { code: 'capability-forbidden' })
-          if (key) this.idem.settle(key, { ok: false, code: 'capability-forbidden' })
+          if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }); this.flushInflightWaiters(key) }
           return
         }
       }
@@ -642,9 +683,12 @@ export class FederationDaemon {
         startedAt: result.startedAt, startedAtText: result.startedAtText,
         endedAt: result.endedAt, endedAtText: result.endedAtText, durationMs: result.durationMs,
       }
-      if (key) this.idem.settle(key, result.ok
-        ? { ok: true, result: result.result }
-        : { ok: false, code: result.code, ...timeOnFailure })
+      if (key) {
+        this.idem.settle(key, result.ok
+          ? { ok: true, result: result.result, ...timeFieldsOf(result.result ?? {}) }
+          : { ok: false, code: result.code, ...timeOnFailure })
+        this.flushInflightWaiters(key)
+      }
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: result.ok,
@@ -653,7 +697,7 @@ export class FederationDaemon {
           : { code: result.code, ...timeOnFailure }),
       })
     } catch {
-      if (key) this.idem.settle(key, { ok: false, code: 'runtime-error' })
+      if (key) { this.idem.settle(key, { ok: false, code: 'runtime-error' }); this.flushInflightWaiters(key) }
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: false, code: 'runtime-error',
@@ -661,6 +705,16 @@ export class FederationDaemon {
     } finally {
       this.runningInbound.delete(request.callId)
       this.taskProgress.delete(request.callId)
+    }
+  }
+
+  /** 首次结算落表后唤醒所有同 key 的等待者，让它们重放结果而非空转到超时。 */
+  flushInflightWaiters(key) {
+    const waiters = this.inflightWaiters.get(key)
+    if (!waiters) return
+    this.inflightWaiters.delete(key)
+    for (const wake of waiters) {
+      try { wake() } catch { /* 清理容错 */ }
     }
   }
 }

@@ -190,6 +190,7 @@ export function createAgentExecutor(ctx, options = {}) {
     '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
     '严禁调用 federation_dispatch 或任何联邦派活工具；严禁把本任务或任何子任务派给其它节点。',
     '严禁用 goal 自动续跑本任务：禁止 create_goal / update_goal(resume) 重新武装目标，禁止用定时任务或任何「重启后自动继续」机制推进本任务。',
+    '严禁派生 subagent / 子 agent 来绕过上述约束；无论主 agent 还是子 agent，都不得再派活或建目标。',
     '请在本轮一次性完成全部工作并给出最终结果；违反以上约束会造成派活死循环或重复执行。',
     '',
   ].join('\n')
@@ -214,9 +215,12 @@ export function createAgentExecutor(ctx, options = {}) {
   }
   function cleanupGoalGuard(state) {
     try { state.offGoalGuard?.() } catch { /* 清理容错 */ }
-    if (state.goalsSvc && typeof state.goalsSvc.disarm === 'function' && state.agent) {
-      try { state.goalsSvc.disarm(state.agent) } catch { /* 清理容错 */ }
-    }
+    disarmAgent(state, state.agent)
+  }
+  /** 安全 disarm：goal 服务缺席或 agent 已失效时只降级，不影响派活主流程。 */
+  function disarmAgent(state, agent) {
+    if (!agent || !state.goalsSvc || typeof state.goalsSvc.disarm !== 'function') return
+    try { state.goalsSvc.disarm(agent) } catch { /* 清理容错 */ }
   }
 
   // 尝试单个模型：返回 { outcome, retryable }。retryable=true 表示是模型级失败、可切下一个。
@@ -236,16 +240,20 @@ export function createAgentExecutor(ctx, options = {}) {
 
     // 回退轮：agent 已建成 → 在当前会话切模型，不重新 create。
     if (state.agent) {
+      const prior = state.agent
       if (typeof state.agent.model?.select === 'function') {
         try {
           state.agent.model.select(modelSelection)
           state.switches.push({ ...modelSelection })
         } catch {
-          // select 失败（老内核/投影不可用）→ 降级为同一 sessionId 重建 agent。
+          // select 失败（老内核/投影不可用）→ 先 disarm 旧 agent 的 goal，再同一 sessionId 重建。
+          // 否则 guard 的 liveAgent.id !== state.agent.id 恒真，旧 agent 的 armed goal 永久残留续跑。
+          disarmAgent(state, prior)
           state.agent = null
           state.degradedSelect = true
         }
       } else {
+        disarmAgent(state, prior)
         state.agent = null
         state.degradedSelect = true
       }
@@ -349,7 +357,13 @@ export function createAgentExecutor(ctx, options = {}) {
 
       // 候选来源优先级：单次显式 params > modelChain > 单模型默认。
       // 显式 sessionId 的续接会话不回退（保持会话语义），只用第 1 个候选。
-      const resumeSessionId = safeSessionId(params.sessionId)
+      const rawSessionId = safeSessionId(params.sessionId)
+      // 派活会话强制 fed- 前缀：外部显式 sessionId 也加前缀，否则工具层
+      // `startsWith('fed-')` 守卫被绕过 → 被派活方可以再派回原节点形成 A→B→A 死循环。
+      // 已是 fed- 前缀（含大写变体）则原样保留，避免重复加前缀破坏续接语义。
+      const resumeSessionId = rawSessionId
+        ? (/^fed-/i.test(rawSessionId) ? rawSessionId : `fed-${rawSessionId}`)
+        : ''
       const explicitProvider = override(params.provider, 64)
       const explicitModel = override(params.model, 64)
       const explicitEffort = override(params.reasoningEffort, 32)

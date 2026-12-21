@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.18 (2026-12-21)
+
+- **死循环隐患排查与修复（用户要求「继续验证、发现 bug 并修复，尤其各种爱死循环的重点关注」）**：两名审查代理只读审查 + 逐条核实代码，修复 4 条死循环路径与 6 条健壮性问题。①**显式 sessionId 绕过 fed- 守卫**：`host/executor.js` 对派活会话强制 `fed-` 前缀（外部显式 sid 也加），工具守卫改大小写不敏感 + `exec.agent` 缺失 fail-closed，堵住 A→B→A 回环；②**inflight 重试饥饿环**：`host/daemon.js` 幂等 `begin(key)` 失败不再静默丢弃，改为挂起等首次结算后重放（带上限防悬挂），切断「重试→丢弃→超时→重试」；③**degradedSelect 使 goal guard 失效**：切模型失败前置 null 前先 disarm 旧 agent 的 armed goal，掐断 goal-round-driver 反复续跑；④**子 agent 派生绕过**：FED_GUARD 明禁派生子 agent（提示词层软约束，内核侧硬继承需另行配合）。
+- **健壮性**：`federation_dispatch` schema 加 `idempotencyKey`（重试不再重复执行）；幂等结算记录保存并回放绝对时间（失败重放不再只剩 code）；`host/local-transport.js` 重连改指数退避 250ms→30s（原固定 1s 风暴）；修 `host/daemon.js` 的 `this.options.logger` 二次抛错（constructor 从未赋值 `this.options`）；修 `test/reliability.mjs` 假绿断言（`seenInbound` 恒为 0 → 改读 `idem.stats().size`）。
+- **回归**：新增 `test/retry-inflight.mjs`（inflight 重试拿回执、只执行一次）、`test/goal-guard-degraded.mjs`（degradedSelect 时 disarm）、增强 `test/loop-guard.mjs`（显式 sid 强制前缀 + 大小写 + 幂等键）、`test/idempotency.mjs`（时间字段回放）、更新 `test/context.mjs`/`test/model-fallback.mjs` 的 fed- 前缀断言。全量 37 套 e2e 退出码 0。issue 本地留档：`调查报告/issue-本地留档-死循环隐患综合排查-20261221.md`。
+
 ## 0.0.17 (2026-12-21)
 
 - **会话进度主动查询（invoke-status pull 帧，2026-12-21 用户定）**：此前 federation 是单向 push——对端只回 `invoke-event`(chunk) 和 `invoke-done`，没有"你问我答"，对端 agent 卡死/不回话时派活方只能看 `pending` 挂着，看不到内部进度。新增 `invoke-status` / `invoke-status-resp` 帧：派活方 daemon 主动问、对端 daemon **直接从自己的在途表答**（绕开 agent 会话，卡死也能答）。daemon 加 `taskProgress` 旁路表（inbound/outbound/queued 三态 + 最近 chunk 预览，完成/取消/关闭即清理）、`statusSnapshot()`、`queryStatus(target, callId, timeoutMs)`；快照带 ISO 绝对时间 `startedAt` + `elapsedMs`，不回显宿主路径。能力位加 `status-v1`（只增不撤）。入口：`federation_status` 工具（schema+render，agent 可主动查）、REST `/federation/status`（GET 本机快照 / POST 查对端）、CLI `progress [TARGET [CALLID]]`、systemPrompt 补一句。兼容：旧版对端不认该帧 → 超时降级固定码 `timeout`，peer 离线 → `peer-not-found`。回归 `test/status.mjs`（含 agent 卡死 daemon 仍答、callId 过滤、绝对时间、降级、旁路表清理）+ 更新 `test/capabilities.mjs`。同步 `docs/DETAIL.md`/`DETAIL.zh.md`、`docs/TECHNICAL.md`/`TECHNICAL.en.md`、`host/transport.js` FedEnvelope typedef、`host/types.js` FedTaskStatus、AGENTS.md 坑位索引。

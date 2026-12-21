@@ -142,6 +142,31 @@ run('ttlMs 过期：check 返回 null 并删除，重启不再读到', async () 
   }
 })
 
+// 回执绝对时间：失败/成功结算记录保存时间字段，重放完整透传（不只给耗时秒数）
+{
+  const s = new IdempotencyStore({})
+  const times = {
+    startedAt: '2026-12-21T14:00:00.000Z',
+    startedAtText: '2026-12-21 22:00:00',
+    endedAt: '2026-12-21T14:00:30.000Z',
+    endedAtText: '2026-12-21 22:00:30',
+    durationMs: 30000,
+  }
+  s.begin('timed-fail')
+  s.settle('timed-fail', { ok: false, code: 'runtime-error', ...times })
+  const replay = s.check('timed-fail')
+  assert.equal(replay.ok, false)
+  assert.equal(replay.code, 'runtime-error')
+  for (const [k, v] of Object.entries(times)) assert.equal(replay[k], v, `失败重放应带 ${k}`)
+
+  s.begin('timed-ok')
+  s.settle('timed-ok', { ok: true, result: { text: 'OK', ...times }, ...times })
+  const replay2 = s.check('timed-ok')
+  assert.equal(replay2.result.text, 'OK')
+  assert.equal(replay2.startedAtText, times.startedAtText)
+  s.close()
+}
+
 // 等所有异步用例（ttlMs 过期）跑完再汇总
 await Promise.all(pending)
 console.log('RESULTS', JSON.stringify(results))

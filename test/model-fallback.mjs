@@ -137,7 +137,8 @@ async function testNoFallback() {
   const r = await runCase('resume',
     new Map([['A', 'runtime-fail']]), chain, { sessionId: 'sess-1' },
     { ok: false, code: 'runtime-error', creates: ['A'], selects: [] })
-  assert.equal(r.traces.creates[0].id, 'sess-1', '续接应保持原 sessionId')
+  // 派活会话强制 fed- 前缀（防显式 sessionId 绕过工具层守卫），续接仍保留原 id 语义
+  assert.equal(r.traces.creates[0].id, 'fed-sess-1', '续接应保留原 id 并强制 fed- 前缀')
 
   // 单次显式 params.model 覆盖：只用该模型，不读链
   await runCase('explicit',

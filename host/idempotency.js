@@ -65,8 +65,13 @@ export class IdempotencyStore {
     this.#evictExpired()
     const rec = this.records.get(key)
     if (!rec || rec.state !== 'settled') return null
-    if (rec.ok) return { ok: true, result: rec.result }
-    return { ok: false, code: rec.code }
+    // 失败重放也要带绝对时间（不只 code），否则派活方回执只剩「多少秒」。
+    const timeFields = {}
+    for (const field of ['startedAt', 'startedAtText', 'endedAt', 'endedAtText', 'durationMs']) {
+      if (rec[field] !== undefined) timeFields[field] = rec[field]
+    }
+    if (rec.ok) return { ok: true, result: rec.result, ...timeFields }
+    return { ok: false, code: rec.code, ...timeFields }
   }
 
   /** 是否已开始但未结算。 */
@@ -94,7 +99,7 @@ export class IdempotencyStore {
    * 落结算记录（成功失败都落），清 inflight。
    * 返回的布尔表示是否成功接受该结算；非法 key 返回 false。
    */
-  settle(key, { ok, result, code } = {}) {
+  settle(key, { ok, result, code, startedAt, startedAtText, endedAt, endedAtText, durationMs } = {}) {
     if (!safeKey(key)) return false
     this.#evictExpired()
     const rec = { key, state: 'settled', ok: ok === true, ts: Date.now() }
@@ -102,6 +107,11 @@ export class IdempotencyStore {
       if (result !== undefined) rec.result = result
     } else {
       rec.code = code != null ? String(code) : 'runtime-error'
+    }
+    // 绝对时间随结算记录持久化：跨进程/TTL 内重放仍带「开始/完成」。
+    const times = { startedAt, startedAtText, endedAt, endedAtText, durationMs }
+    for (const [field, value] of Object.entries(times)) {
+      if (value !== undefined) rec[field] = value
     }
     this.records.set(key, rec)
     this.#trim()

@@ -43,8 +43,11 @@ export class LocalTcpTransport {
     if (this.dialTarget !== undefined) void this.maintainDial()
   }
 
-  /** 后台保活：对端未起来时不阻塞 daemon.start()，起来后自动连。 */
+  /** 后台保活：对端未起来时不阻塞 daemon.start()，起来后自动连。
+   *  指数退避（250ms→30s）避免对端长期不可达时每秒一次 connect 形成重连风暴。 */
   async maintainDial() {
+    let backoff = 250
+    const MAX_BACKOFF = 30000
     while (!this.closed) {
       try {
         const socket = net.connect(this.dialTarget.port, this.dialTarget.host)
@@ -52,6 +55,7 @@ export class LocalTcpTransport {
           socket.once('connect', resolve)
           socket.once('error', reject)
         })
+        backoff = 250 // 连上后重置，避免偶发断连后越退越久
         this.accept(socket)
         this.log(`connected to ${this.dialTarget.host}:${this.dialTarget.port}`)
         await new Promise(resolve => {
@@ -59,8 +63,11 @@ export class LocalTcpTransport {
           socket.once('close', done)
           socket.once('error', done)
         })
-      } catch { /* 对端尚未就绪，稍后重试 */ }
-      if (!this.closed) await new Promise(resolve => setTimeout(resolve, 1000))
+      } catch { /* 对端尚未就绪，指数退避后重试 */ }
+      if (!this.closed) {
+        await new Promise(resolve => setTimeout(resolve, backoff))
+        backoff = Math.min(backoff * 2, MAX_BACKOFF)
+      }
     }
   }
 

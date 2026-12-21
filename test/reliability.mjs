@@ -45,12 +45,13 @@ async function testDedupBounded() {
   })
   await wait(200)
   results.dedup = runs === 1
-  // 超过上限后旧键被清：注入 5 个不同 callId，seenInbound 不超过 3
+  // 超过上限后旧键被清：注入 5 个不同 callId，幂等结算表不超过 3。
+  // 旧断言读 a.seenInbound.size（该表已不再写入，恒为 0）是假绿，改读真实去重表。
   for (let i = 0; i < 5; i++) await b.transport.send('a', {
     v: 1, t: 'invoke', from: 'b', callId: `k-${i}`, capability: 'agent',
   })
   await wait(200)
-  results.bounded = a.seenInbound.size <= 3
+  results.bounded = a.idem.stats().size <= 3
   await a.close(); await b.close()
 }
 

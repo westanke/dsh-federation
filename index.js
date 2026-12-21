@@ -718,6 +718,7 @@ export function apply(ctx, config = {}) {
           properties: {
             target: { type: 'string', description: 'Exact peer id from the Federated peers list.' },
             prompt: { type: 'string', description: 'The task to send to the remote agent.' },
+            idempotencyKey: { type: 'string', description: 'Optional stable key for retry dedup; the same key reuses the previous result instead of re-executing the task.' },
           },
           required: ['target', 'prompt'],
           additionalProperties: false,
@@ -750,14 +751,19 @@ export function apply(ctx, config = {}) {
           // 防派活死循环：若当前会话是「联邦派活创建的」（sessionId 以 fed- 开头），
           // 硬拒绝再次派活——被派活方不许把任务/子任务再转派给其它节点。
           // executor 给派活会话打 fed- 前缀（见 host/executor.js），这里据此拦截。
+          // 大小写不敏感 + fail-closed：exec.agent 缺失时拒绝，堵住 FED-x 变体与上下文缺失绕过。
           const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
-          if (sessionId.startsWith('fed-')) {
+          if (!sessionId || /^fed-/i.test(sessionId)) {
             return { ok: false, code: 'dispatch-loop-guard', text: '本会话由联邦派活创建，禁止再派活给其它节点（防死循环）' }
           }
           const target = typeof args?.target === 'string' ? args.target.trim() : ''
           const promptText = typeof args?.prompt === 'string' ? args.prompt.trim() : ''
           if (!target || !promptText) return { ok: false, code: 'invalid-params' }
           const params = { prompt: promptText }
+          // 显式幂等键：agent 重试同一任务时不再重复执行对端活。
+          const idemKey = typeof args?.idempotencyKey === 'string'
+            ? args.idempotencyKey.trim().slice(0, 128) : ''
+          if (idemKey) params.idempotencyKey = idemKey
           if (runtimeModel.provider) params.provider = runtimeModel.provider
           if (runtimeModel.model) params.model = runtimeModel.model
           if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
