@@ -73,3 +73,12 @@ hello 帧的 `capabilities` 用版本化 token `<capability>-vN`（`agent-v1` / 
 ### stub 事件结构别造假
 
 executor 的 `extractAssistantText` 从 `agent.session.ownEvents()` 提取 assistant 正文。真实内核 `SessionEvent` 的 `type` 在**事件顶层**（`rec.type === 'assistant/message'`）、正文在 `rec.data.message.content`；曾在 `rec.data.type` 上判型，导致真实 agent 一跑就提取不到正文 → 派活回 `runtime-error`（对端执行成功、发起方却收到失败）。测试 stub 把 type 造假在 `rec.data.type` 才一直绿灯，漏判了两年。铁律：**mock 必须按消费侧的真实数据结构造，别按实现方便造**。0.0.14 改为兼容两种结构，并把 `test/context.mjs` 的 stub 换成真实内核结构。
+
+### 被派活方不许自动续跑（goal-round-driver）
+
+派活会话由 executor 用 `agentLoop.create` 建、sessionId 打 `fed-` 前缀。但对端 agent 若擅自 `create_goal`（内核默认会 arm），`dsh-goal-round-driver` 会在本轮 idle 后自动续跑下一轮——表现为「派出去一件、对端反复执行/重建会话/拆任务再派回」，形成死循环。0.0.15 已用 `fed-` 前缀在 `federation_dispatch` 工具层硬拦二次转派（`dispatch-loop-guard`），但拦不住 goal 自动续跑。0.0.16 两层拦截：①FED_GUARD 正文明禁 `create_goal`/`update_goal(resume)`/定时续跑；②执行层订阅 `goal/changed`，对派活会话被 arm 的 goal 立即 `disarm`（用事件里的 live agent + id 比较，`ctx.get('goals')` 安全取服务，缺席降级为仅提示词约束），并在本轮结束时兜底 disarm。回归 `test/receipt-time.mjs`。
+
+### 回执要绝对时间，不只耗时秒数
+
+派活结果此前只给 `durationMs`（耗时），用户要「什么时候开始、什么时候完成」的绝对时间点。0.0.16 起 executor 成功/失败结果都带 `startedAt`/`endedAt`（ISO 8601，如 `2026-12-21T13:40:03.066Z`）+ `startedAtText`/`endedAtText`（本地可读 `YYYY-MM-DD HH:mm:ss`）+ `durationMs`；经 `invoke-done` 帧（成功在 `result` 内、失败在帧顶层）透传，`federation_dispatch` 工具 output schema 增字段、render 文本写「[派活回执] 开始于 … 完成于 …」。上层 `/federation/invoke` 与 REST 同样带。回归 `test/receipt-time.mjs`。
+

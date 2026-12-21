@@ -179,6 +179,9 @@ test/*.mjs               ← e2e（17 套）
 - `未 inject 服务别用可选链读属性` — cordis 对未声明进 inject 的属性访问**直接抛错**（`cannot get property "X" without inject`），`ctx.workingDirectory?.x` 的可选链挡不住 throw，激活即失败回滚（0.0.12 栽在这：cwd 取值读 `ctx.workingDirectory?.defaultDirectory`）。非 baseline 服务一律用 `ctx.get?.('name')` 取（缺席返回 undefined）。回归 `test/cwd-meta.mjs` 的 Proxy mock（未注入属性访问抛错）。与 `非 baseline 服务别进静态 inject` 同源。
 - `stub 事件结构别造假` — executor 的 `extractAssistantText` 曾读 `rec.data.type`，但真实内核 `SessionEvent` 的 type 在**事件顶层** `rec.type`、正文在 `rec.data.message`。测试 stub 把 type 造假在 `rec.data.type` 才全绿，真实 agent 一跑就提取不到正文 → 派活回 `runtime-error`（0.0.14 修）。**mock 必须按消费侧的真实数据结构造**，别按实现方便造。回归 `test/context.mjs` 的 stub 已换成真实结构。
 
+- `被派活方不许自动续跑` — 派活会话（`fed-` 前缀）若被 agent 擅自 `create_goal`（内核默认 arm），`dsh-goal-round-driver` 在本轮 idle 后自动续跑 → 反复执行/重建会话/拆任务再派回死循环。0.0.15 只拦了工具层二次转派；0.0.16 加两层：FED_GUARD 明禁 create_goal/resume/定时续跑，执行层订阅 `goal/changed` 对派活会话 armed goal 立即 `disarm`（`ctx.get('goals')` 安全取、事件 live agent + id 比较、末轮兜底）。回归 `test/receipt-time.mjs`。
+- `回执要绝对时间别只给耗时` — 派活结果此前只给 `durationMs`，用户要「开始/完成」时间点。0.0.16 起 executor 成功/失败都带 `startedAt`/`endedAt`（ISO）+ `startedAtText`/`endedAtText`（可读）+ `durationMs`；`invoke-done` 帧透传（成功在 result、失败在帧顶层），工具 schema/render 与 REST 同步带。改 wire 字段已同步 transport typedef + DETAIL 双语。回归 `test/receipt-time.mjs`。
+
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
 ---

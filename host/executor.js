@@ -21,11 +21,19 @@
   *   - 都不填：用宿主默认（provider 缺省 deepseek-official，model 不指定）。
   *   - config.modelChain（有序数组）：按序回退 —— 第 1 个主模型不可用时自动用下一个。
   *
-  * 回退语义（用户 2026-12-21 定）：
-  *   - 候选来源优先级：单次显式 params.provider/model > config.modelChain > 单模型默认。
-  *   - 仅在「模型级失败」（create 抛错、whenIdle 的 runtime-error、空正文）时切下一个；
-  *     timeout / cancelled / 显式 sessionId 续接不回退（避免重复烧 token、破坏会话语义）。
-  *   - emit 只在最终成功的那次调用（失败尝试不 emit，杜绝重复正文）。
+ * 回退语义（用户 2026-12-21 定）：
+ *   - 候选来源优先级：单次显式 params.provider/model > config.modelChain > 单模型默认。
+ *   - 仅在「模型级失败」（create 抛错、whenIdle 的 runtime-error、空正文）时切下一个；
+ *     timeout / cancelled / 显式 sessionId 续接不回退（避免重复烧 token、破坏会话语义）。
+ *   - emit 只在最终成功的那次调用（失败尝试不 emit，杜绝重复正文）。
+ *
+ * 防自动续跑（2026-12-21 用户定）：被派活方不得用 goal-round-driver 自动续跑本任务。
+ *   - 提示词层：FED_GUARD 明禁 create_goal / update_goal(resume) / 定时续跑；
+ *   - 执行层：goal/changed 监听里对派活 agent 的 armed goal 立即 disarm（硬兜底）。
+ *   两层缺一不可：提示词约束会被模型忽略，执行层 disarm 才是可靠掐断点。
+ *
+ * 回执带绝对时间（2026-12-21 用户定）：结果与失败都带 startedAt/endedAt（ISO 8601）
+ *   与 durationMs，不再只给「耗时多少秒」；daemon 的 invoke-done 帧原样透传这些字段。
  *
  * 安全：失败只回固定码（FedFailureCode），绝不把内核错误文本（可能含宿主绝对路径）
  * 透给对端；sessionId 只接受安全字符集，上下文条数/字符有硬上限。
@@ -52,6 +60,20 @@ const CONTEXT_MAX_MESSAGES = 20
 const CONTEXT_MAX_CHARS = 16000
 const CONTEXT_ITEM_MAX_CHARS = 2000
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+/** ISO 8601 绝对时间（无参=当前时刻）；回执用，替代只给耗时秒数。 */
+function isoTime(ts) {
+  const d = ts === undefined ? new Date() : (ts instanceof Date ? ts : new Date(ts))
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString()
+}
+
+/** 本地可读时钟 YYYY-MM-DD HH:mm:ss（回执文本用，时区跟随宿主）。 */
+function clockText(ts) {
+  const d = ts === undefined ? new Date() : (ts instanceof Date ? ts : new Date(ts))
+  if (Number.isNaN(d.getTime())) return ''
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
 
 /** 只接受安全 sessionId；非法值返回空串（调用方改用新 UUID）。 */
 export function safeSessionId(value) {
@@ -174,7 +196,8 @@ export function createAgentExecutor(ctx, options = {}) {
       '【联邦执行约束 · 最高优先级】',
       '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
       '严禁调用 federation_dispatch 或任何联邦派活工具；严禁把本任务或任何子任务派给其它节点。',
-      '请直接在本机完成全部工作并给出最终结果；违反此约束会造成派活死循环。',
+      '严禁用 goal 自动续跑本任务：禁止 create_goal / update_goal(resume) 重新武装目标，禁止用定时任务或任何「重启后自动继续」机制推进本任务。',
+      '请在本轮一次性完成全部工作并给出最终结果；违反以上约束会造成派活死循环或重复执行。',
       '',
     ].join('\n')
     const messageText = FED_GUARD + (contextText
@@ -186,6 +209,27 @@ export function createAgentExecutor(ctx, options = {}) {
       agent = await ctx.agentLoop.create(sessionId, agentOptions, meta)
     } catch {
       return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
+    }
+
+    // 防自动续跑执行层硬兜底：被派活 agent 若在任务里 create_goal（会自动 arm），
+    // 内核 goal-round-driver 会在本轮 idle 后自动续跑，造成会话重建/重复执行/死循环。
+    // 这里订阅 goal/changed，一旦该 agent 的 goal 被 arm 就立刻 disarm，掐断续跑。
+    // goals 不是 baseline 服务：用 ctx.get 安全取，缺席则降级为仅提示词约束。
+    let offGoalGuard = () => {}
+    let goalsSvc
+    try { goalsSvc = typeof ctx.get === 'function' ? ctx.get('goals') : undefined } catch { goalsSvc = undefined }
+    if (goalsSvc && typeof ctx.on === 'function') {
+      // 用事件里给的 live agent 做 get/disarm（goal 服务要求 ctx.agents 的 live 实例），
+      // 并用 id 比较而非对象引用（create 返回的可能是包装对象，引用未必相等）。
+      offGoalGuard = ctx.on('goal/changed', ({ agent: liveAgent }) => {
+        if (!liveAgent || liveAgent.id !== agent.id) return
+        try {
+          const goal = typeof goalsSvc.get === 'function' ? goalsSvc.get(liveAgent) : undefined
+          if (goal && goal.activation === 'armed' && typeof goalsSvc.disarm === 'function') {
+            goalsSvc.disarm(liveAgent)
+          }
+        } catch { /* goal 服务异常时只降级，不影响派活主流程 */ }
+      }) || (() => {})
     }
 
     try {
@@ -231,20 +275,52 @@ export function createAgentExecutor(ctx, options = {}) {
         : err?.message === 'agent-cancelled' ? 'cancelled' : 'runtime-error'
       // 只有 runtime-error（模型调用失败）可回退；timeout/cancelled 不回退。
       return { outcome: { ok: false, code }, retryable: code === 'runtime-error' }
+    } finally {
+      // 本轮结束务必摘掉 goal 监听 + 兜底 disarm，防止 agent create_goal 后残留 armed 被续跑。
+      try { offGoalGuard() } catch { /* 清理容错 */ }
+      if (goalsSvc && typeof goalsSvc.disarm === 'function') {
+        try { goalsSvc.disarm(agent) } catch { /* 清理容错 */ }
+      }
     }
   }
 
   return {
     async run(request, emit, signal) {
+      // 回执带绝对时间（2026-12-21 用户定）：所有返回路径都带 startedAt/endedAt（ISO 8601）
+      // 与可读时钟 + durationMs，daemon 的 invoke-done 帧与上层 invoke 结果原样透传。
+      const startedAtMs = Date.now()
+      const startedAt = isoTime(startedAtMs)
+      const stamp = (result) => {
+        const endedAtMs = Date.now()
+        return {
+          ...result,
+          ...(result.ok && result.result ? {
+            result: {
+              ...result.result,
+              startedAt,
+              startedAtText: clockText(startedAtMs),
+              endedAt: isoTime(endedAtMs),
+              endedAtText: clockText(endedAtMs),
+              durationMs: endedAtMs - startedAtMs,
+            },
+          } : {
+            startedAt,
+            startedAtText: clockText(startedAtMs),
+            endedAt: isoTime(endedAtMs),
+            endedAtText: clockText(endedAtMs),
+            durationMs: endedAtMs - startedAtMs,
+          }),
+        }
+      }
       // 能力门禁：本执行器只认 agent 能力，其它能力由 daemon 上游按 capability 路由。
       if (request.capability !== CAPABILITY) {
-        return { ok: false, code: 'capability-forbidden' }
+        return stamp({ ok: false, code: 'capability-forbidden' })
       }
-      if (signal?.aborted) return { ok: false, code: 'cancelled' }
+      if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
       const params = request.params ?? {}
       const prompt = params.prompt
       if (typeof prompt !== 'string' || prompt.trim() === '') {
-        return { ok: false, code: 'invalid-params' }
+        return stamp({ ok: false, code: 'invalid-params' })
       }
 
       // 候选来源优先级：单次显式 params > modelChain > 单模型默认。
@@ -274,7 +350,7 @@ export function createAgentExecutor(ctx, options = {}) {
       const contextText = buildContextText(params.context)
       let lastOutcome = { ok: false, code: 'runtime-error' }
       for (let i = 0; i < candidates.length; i++) {
-        if (signal?.aborted) return { ok: false, code: 'cancelled' }
+        if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
         const selection = candidates[i]
         const { outcome, retryable } = await attempt(selection, {
           prompt, contextText, resumeSessionId, signal,
@@ -285,10 +361,10 @@ export function createAgentExecutor(ctx, options = {}) {
           const text = outcome.result.text
           const chunkSize = 240
           for (let j = 0; j < text.length; j += chunkSize) {
-            if (signal?.aborted) return { ok: false, code: 'cancelled' }
+            if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
             emit({ kind: 'chunk', text: text.slice(j, j + chunkSize) })
           }
-          return {
+          return stamp({
             ok: true,
             result: {
               text,
@@ -302,11 +378,11 @@ export function createAgentExecutor(ctx, options = {}) {
               resumed: !!resumeSessionId,
               ...(i > 0 ? { fallbackUsed: true, attemptedModels: candidates.slice(0, i + 1).map(c => `${c.provider}/${c.model}`) } : {}),
             },
-          }
+          })
         }
         if (!retryable || i === candidates.length - 1) break
       }
-      return lastOutcome
+      return stamp(lastOutcome)
     },
   }
 }

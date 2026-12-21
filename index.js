@@ -32,6 +32,18 @@ import {
 import { readFile as fsReadFile } from 'node:fs/promises'
 import path from 'node:path'
 
+// 回执绝对时间（2026-12-21 用户定）：ISO 8601 + 本地可读，派活结果不再只给耗时秒数。
+const isoTime = ts => {
+  const d = ts === undefined ? new Date() : (ts instanceof Date ? ts : new Date(ts))
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString()
+}
+const clockText = ts => {
+  const d = ts === undefined ? new Date() : (ts instanceof Date ? ts : new Date(ts))
+  if (Number.isNaN(d.getTime())) return ''
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
 // webServer 是硬依赖：REST 面给面板读状态、派活。声明 inject 才能访问 ctx.webServer。
 export const inject = ['webServer', 'agentLoop']
 
@@ -626,8 +638,18 @@ export function apply(ctx, config = {}) {
       ...(result.code ? { code: result.code } : {}),
       prompt: params?.prompt ?? '', text,
     })
+    // 回执绝对时间（2026-12-21 用户定）：优先透传对端执行器给的时间，缺席则用本机
+    // 出站收口时间兜底；不再只给「耗时多少秒」。成功/失败两条返回路径都带。
+    const timeFields = {
+      startedAt: result.result?.startedAt || isoTime(startedAt),
+      startedAtText: result.result?.startedAtText || clockText(startedAt),
+      endedAt: result.result?.endedAt || isoTime(endedAt),
+      endedAtText: result.result?.endedAtText || clockText(endedAt),
+      durationMs: result.result?.durationMs ?? (endedAt - startedAt),
+    }
     if (!result.ok) return {
       ok: false, code: result.code, callId,
+      ...timeFields,
       ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
     }
     return {
@@ -640,6 +662,7 @@ export function apply(ctx, config = {}) {
       contextChars: result.result?.contextChars ?? 0,
       resumed: result.result?.resumed === true,
       callId,
+      ...timeFields,
       ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
     }
   }
@@ -705,12 +728,21 @@ export function apply(ctx, config = {}) {
               ok: { type: 'boolean' },
               text: { type: 'string' },
               code: { type: 'string' },
+              startedAt: { type: 'string' },
+              startedAtText: { type: 'string' },
+              endedAt: { type: 'string' },
+              endedAtText: { type: 'string' },
+              durationMs: { type: 'number' },
             },
             required: ['ok'],
           },
+          // 回执带绝对时间（2026-12-21）：文本里明确写「开始于/完成于 <本地时间>」，
+          // 不再只给耗时秒数；结构化字段同时给 ISO 8601 供机器读。
           render: (_args, value) => [{
             type: 'text',
-            text: value?.ok ? String(value.text ?? 'dispatched') : `dispatch failed: ${value?.code ?? 'unknown'}`,
+            text: value?.ok
+              ? `${String(value.text ?? 'dispatched')}\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
+              : `dispatch failed: ${value?.code ?? 'unknown'}`,
           }],
         },
         async execute(args, exec) {
@@ -730,9 +762,13 @@ export function apply(ctx, config = {}) {
           if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
           const res = await invoke(target, 'agent', params, undefined, `tool-${crypto.randomUUID()}`)
           if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
+          const timeFields = {
+            startedAt: res.startedAt, startedAtText: res.startedAtText,
+            endedAt: res.endedAt, endedAtText: res.endedAtText, durationMs: res.durationMs,
+          }
           return res.ok
-            ? { ok: true, text: String(res.text ?? '') }
-            : { ok: false, code: res.code ?? 'runtime-error' }
+            ? { ok: true, text: String(res.text ?? ''), ...timeFields }
+            : { ok: false, code: res.code ?? 'runtime-error', ...timeFields }
         },
       }))
     }

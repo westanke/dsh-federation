@@ -431,7 +431,15 @@ export class FederationDaemon {
       pending.resolve(
         framed.ok
           ? { ok: true, ...(framed.result === undefined ? {} : { result: framed.result }) }
-          : { ok: false, code: framed.code ?? 'runtime-error' },
+          : {
+            ok: false, code: framed.code ?? 'runtime-error',
+            // 回执绝对时间：失败分支同样透传，别让 invoke-done 丢字段。
+            ...(framed.startedAt ? { startedAt: framed.startedAt } : {}),
+            ...(framed.startedAtText ? { startedAtText: framed.startedAtText } : {}),
+            ...(framed.endedAt ? { endedAt: framed.endedAt } : {}),
+            ...(framed.endedAtText ? { endedAtText: framed.endedAtText } : {}),
+            ...(framed.durationMs !== undefined ? { durationMs: framed.durationMs } : {}),
+          },
       )
     }
   }
@@ -516,15 +524,21 @@ export class FederationDaemon {
         if (controller.signal.aborted) return // 取消后不再回传 chunk
         reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
       }, controller.signal)
+      // 回执绝对时间（2026-12-21）：失败结果的时间在 result 顶层，成功在 result.result 内；
+      // 两路都透传给派活方，不让 invoke-done 丢字段（幂等重放同样带时间）。
+      const timeOnFailure = {
+        startedAt: result.startedAt, startedAtText: result.startedAtText,
+        endedAt: result.endedAt, endedAtText: result.endedAtText, durationMs: result.durationMs,
+      }
       if (key) this.idem.settle(key, result.ok
         ? { ok: true, result: result.result }
-        : { ok: false, code: result.code })
+        : { ok: false, code: result.code, ...timeOnFailure })
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: result.ok,
         ...(result.ok
           ? (result.result === undefined ? {} : { result: result.result })
-          : { code: result.code }),
+          : { code: result.code, ...timeOnFailure }),
       })
     } catch {
       if (key) this.idem.settle(key, { ok: false, code: 'runtime-error' })

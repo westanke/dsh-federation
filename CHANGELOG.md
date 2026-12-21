@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.16 (2026-12-21)
+
+- **修复「派活出去被反复执行/重建会话/拆任务再派回」死循环（goal 自动续跑，2026-12-21 用户报）**：0.0.15 已用 `fed-` 会话前缀在 `federation_dispatch` 工具层硬拦二次转派，但对端 agent 若擅自 `create_goal`（内核默认会 arm），`dsh-goal-round-driver` 会在本轮 idle 后自动续跑下一轮，形成死循环。0.0.16 两层拦截：①FED_GUARD 正文明禁 `create_goal`/`update_goal(resume)`/定时续跑 + 再派活；②执行层订阅 `goal/changed`，对派活会话被 arm 的 goal 立即 `disarm`（`ctx.get('goals')` 安全取服务、事件 live agent + id 比较、本轮末兜底 disarm），goal 服务缺席时降级为仅提示词约束。回归 `test/receipt-time.mjs`。
+- **回执带绝对时间，不再只给「多少秒结束」**（2026-12-21 用户定）：executor 成功/失败结果都带 `startedAt`/`endedAt`（ISO 8601）+ `startedAtText`/`endedAtText`（本地可读 `YYYY-MM-DD HH:mm:ss`）+ `durationMs`；经 `invoke-done` 帧透传（成功在 `result`、失败在帧顶层），`federation_dispatch` 工具 output schema 增字段、render 文本写「[派活回执] 开始于 … 完成于 …」，`/federation/invoke` 与 REST 同步带。跨主机 e2e 日志确认真实回流绝对时间。回归 `test/receipt-time.mjs`。
+- 同步 `docs/DETAIL.md`/`DETAIL.zh.md` 坑位、`docs/TECHNICAL.md` 验证状态、`host/transport.js` FedEnvelope typedef、AGENTS.md 坑位索引。全量 31 套 e2e 退出码 0。
+
 ## 0.0.15 (2026-12-21)
 
 - **防派活死循环**（2026-12-21 事故）：派活给对端做调研，对端 agent 把任务拆解又派回本机/第三方，三节点来回踢皮球形成死循环（21:05-21:12 每分钟 2-4 条派活）。修复：①executor 新建派活会话用 `fed-` 前缀标记，任务正文注入 `FED_GUARD` 约束禁止再派活；②`federation_dispatch` 工具对 `fed-` 会话硬拦截，返回固定码 `dispatch-loop-guard`；③显式 sessionId 续接原样保留不破坏语义。回归 `test/loop-guard.mjs`。本机已热同步验证：派活正常回传、无连锁。
