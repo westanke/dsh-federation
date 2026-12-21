@@ -714,6 +714,13 @@ export function apply(ctx, config = {}) {
           }],
         },
         async execute(args, exec) {
+          // 防派活死循环：若当前会话是「联邦派活创建的」（sessionId 以 fed- 开头），
+          // 硬拒绝再次派活——被派活方不许把任务/子任务再转派给其它节点。
+          // executor 给派活会话打 fed- 前缀（见 host/executor.js），这里据此拦截。
+          const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
+          if (sessionId.startsWith('fed-')) {
+            return { ok: false, code: 'dispatch-loop-guard', text: '本会话由联邦派活创建，禁止再派活给其它节点（防死循环）' }
+          }
           const target = typeof args?.target === 'string' ? args.target.trim() : ''
           const promptText = typeof args?.prompt === 'string' ? args.prompt.trim() : ''
           if (!target || !promptText) return { ok: false, code: 'invalid-params' }

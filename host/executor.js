@@ -165,10 +165,21 @@ export function createAgentExecutor(ctx, options = {}) {
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     }
-    const sessionId = resumeSessionId || crypto.randomUUID()
-    const messageText = contextText
+    // 联邦派活防循环（2026-12-21 事故）：executor 只执行「入站派活」，
+    // 必须禁止 agent 把任务/子任务再派给其它节点，否则两端会互相拆任务再派回，形成死循环。
+    // 新建会话用 fed- 前缀标记「本会话是联邦派活创建的」，供 federation_dispatch 硬拦截；
+    // 显式传入的 sessionId（续接）原样保留，不破坏续接语义。
+    const sessionId = resumeSessionId || `fed-${crypto.randomUUID()}`
+    const FED_GUARD = [
+      '【联邦执行约束 · 最高优先级】',
+      '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
+      '严禁调用 federation_dispatch 或任何联邦派活工具；严禁把本任务或任何子任务派给其它节点。',
+      '请直接在本机完成全部工作并给出最终结果；违反此约束会造成派活死循环。',
+      '',
+    ].join('\n')
+    const messageText = FED_GUARD + (contextText
       ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
-      : prompt
+      : prompt)
 
     let agent
     try {

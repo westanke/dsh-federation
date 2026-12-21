@@ -108,7 +108,7 @@ async function testExecutor() {
   assert.equal(plain.ok, true)
   assert.equal(traces.creates[0].options.model, 'default-model', '默认模型应生效')
   assert.equal(traces.creates[0].options.reasoningEffort, 'low')
-  assert.match(traces.creates[0].id, /^[0-9a-f-]{36}$/, '未指定 sessionId 时用新 UUID')
+  assert.match(traces.creates[0].id, /^fed-[0-9a-f-]{36}$/, '未指定 sessionId 时用 fed- 前缀的新 UUID（防派活死循环）')
 
   const resumed = await exec.run({
     callId: 'e2', capability: 'agent',

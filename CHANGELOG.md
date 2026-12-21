@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15 (2026-12-21)
+
+- **防派活死循环**（2026-12-21 事故）：派活给对端做调研，对端 agent 把任务拆解又派回本机/第三方，三节点来回踢皮球形成死循环（21:05-21:12 每分钟 2-4 条派活）。修复：①executor 新建派活会话用 `fed-` 前缀标记，任务正文注入 `FED_GUARD` 约束禁止再派活；②`federation_dispatch` 工具对 `fed-` 会话硬拦截，返回固定码 `dispatch-loop-guard`；③显式 sessionId 续接原样保留不破坏语义。回归 `test/loop-guard.mjs`。本机已热同步验证：派活正常回传、无连锁。
+
 ## 0.0.14 (2026-12-21)
 
 - **修复联邦派活"执行了但派活方收到 runtime-error"**（2026-12-21）：`extractAssistantText` 读的是 `rec.data.type`，但真实内核 `SessionEvent` 的 type 在**事件顶层** `rec.type`、正文在 `rec.data.message`——导致永远提取不到 assistant 正文、返回 `runtime-error`。之前 stub 自测把 type 造假在 `rec.data.type` 才一直绿灯，真实 agent 一跑就暴露（对端 win10 派活、本机 agent 明明回复了 PONG，invoke 历史却记 failed/runtime-error）。改为兼容两种结构（优先 `rec.type`），并把 `test/context.mjs` 的 stub 换成真实内核事件结构防回归。**这是"派活没收到结果"的真正根因**。落盘诊断证据见 `调查报告/调查报告-派活无结果诊断-20261221.md`。
