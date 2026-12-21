@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13 (2026-12-21)
+
+- **修复 0.0.12 激活失败回滚到 0.0.11**（2026-12-21）：0.0.12 的 cwd 修复用了 `ctx.workingDirectory?.defaultDirectory`，但 `workingDirectory` 不是插件 `inject` 声明的 baseline 服务，cordis 对未注入属性访问**直接抛错**（可选链挡不住），导致 `federation-panel (dsh-federation): Error: cannot get property "workingDirectory" without inject`，插件 fiber 激活失败被回滚。改为 `ctx.get('workingDirectory')` 安全取服务（缺席返回 undefined），并用带 cordis Proxy 语义（未注入属性访问抛错）的 mock 加回归断言 `test/cwd-meta.mjs`，杜绝再犯。这是 0.0.9「非 baseline 服务别进静态 inject」坑的同源变体（这次是直接属性访问而非 inject 声明）。
+
 ## 0.0.12 (2026-12-21)
 
 - **修复派活会话落 `_no-cwd` 分区导致 UI 报 `session/not-found`**（2026-12-21）：executor 原先在 cwd 为空时给内核 `agentLoop.create` 传 `meta={}`（`meta.cwd === undefined`），内核据此把会话落到 `_no-cwd` 分区；DSH 重启后 UI 按当前工作目录分区加载该会话找不到，表现为「联邦内容发过来了却看不到/不执行」。改为 `meta.cwd` 永远传明确字符串：显式 config.cwd > 宿主 `workingDirectory.defaultDirectory` > `process.cwd()` 兜底，三者都取不到也传空串而非 `undefined`。派活任务本身一直正常执行，本修复只让会话历史可被 UI 定位。回归 `test/cwd-meta.mjs`。调查详见仓库 `调查报告/调查报告-联邦会话加载失败与不执行-20261221.md`。

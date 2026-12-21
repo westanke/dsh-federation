@@ -138,8 +138,15 @@ export function createAgentExecutor(ctx, options = {}) {
   // 会话 cwd 必须是明确的路径：内核以 meta.cwd 决定会话落盘分区，
   // meta.cwd === undefined 会落 _no-cwd，UI 按工作目录分区加载时找不到 → session/not-found。
   // 优先级：面板配置的 cwd > 宿主默认工作目录 > 进程 cwd（始终为绝对路径）。
+  // 注意：workingDirectory 不是插件 inject 声明的 baseline 服务，cordis 对未注入属性直接抛错，
+  // 必须用 ctx.get?.() 取（缺席返回 undefined），不能用 ctx.workingDirectory?. 可选链（挡不住 throw）。
+  let hostCwd = ''
+  try {
+    const wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : undefined
+    if (typeof wd?.defaultDirectory === 'string') hostCwd = wd.defaultDirectory
+  } catch { /* 服务未就绪/未注入，走进程 cwd 兜底 */ }
   const cwd = options.cwd
-    || (typeof ctx.workingDirectory?.defaultDirectory === 'string' ? ctx.workingDirectory.defaultDirectory : '')
+    || hostCwd
     || (typeof process !== 'undefined' && typeof process.cwd === 'function' ? process.cwd() : '')
   const timeoutMs = Number(options.timeoutMs) || 90000
   const capabilities = Array.isArray(options.capabilities) ? options.capabilities : [CAPABILITY]

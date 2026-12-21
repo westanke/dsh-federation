@@ -176,6 +176,7 @@ test/*.mjs               ← e2e（17 套）
 - `能力位只增不撤` — hello 的 capabilities 用 `<capability>-vN`（agent-v1/file-v1...），派活前按能力位协商；裸名向后兼容旧 peer。同一能力迁移不重命名。回归 `test/capabilities.mjs`。
 - `高危审批不能永久挂起` — 机器对机器无人值守，permissionMode=default 的高危能力待审批必须有超时默认拒绝（approvalTimeoutMs），绝不无限等待。回归 `test/permission.mjs` + `test/integration-new.mjs`。
 - `集成测试拨号顺序` — LocalTcpTransport 的 dialTo 端要先起被拨方再起拨号方，反序会连不上而静默超时。回归 `test/integration-new.mjs`。
+- `未 inject 服务别用可选链读属性` — cordis 对未声明进 inject 的属性访问**直接抛错**（`cannot get property "X" without inject`），`ctx.workingDirectory?.x` 的可选链挡不住 throw，激活即失败回滚（0.0.12 栽在这：cwd 取值读 `ctx.workingDirectory?.defaultDirectory`）。非 baseline 服务一律用 `ctx.get?.('name')` 取（缺席返回 undefined）。回归 `test/cwd-meta.mjs` 的 Proxy mock（未注入属性访问抛错）。与 `非 baseline 服务别进静态 inject` 同源。
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
