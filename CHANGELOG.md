@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.11 (2026-12-21)
+
 - **默认模型多选 + 模型故障自动回退**（2026-12-21）：设置面板新增「默认模型（按优先级回退）」多选项目——从内核 `modelController.catalog()` 按 provider 分组拉当前可用模型，用户勾选并排序（第 1 个主模型，后面依次回退）。新增有序配置 `modelChain`（`[{provider,model,reasoningEffort?}]`，0–8 项，空数组=单模型/宿主默认），新增 REST `/federation/models`（可选服务缺席时降级，不进静态 inject）。executor 按链尝试，仅在模型级失败（create 抛错 / whenIdle `runtime-error` / 空正文）时切下一个；`timeout`/`cancelled`/显式 `sessionId` 续接/单次显式 params 覆盖不回退；失败尝试不 emit、无重复正文，结果带 `fallbackUsed`。向后兼容：未配 `modelChain` 维持原单模型行为。回归 `test/model-fallback.mjs`。调查详见仓库 `调查报告/调查报告-默认模型多选与回退-20261221.md`。
 
 ## 0.0.10 (2026-12-21)
