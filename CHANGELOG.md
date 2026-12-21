@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.14 (2026-12-21)
+
+- **修复联邦派活"执行了但派活方收到 runtime-error"**（2026-12-21）：`extractAssistantText` 读的是 `rec.data.type`，但真实内核 `SessionEvent` 的 type 在**事件顶层** `rec.type`、正文在 `rec.data.message`——导致永远提取不到 assistant 正文、返回 `runtime-error`。之前 stub 自测把 type 造假在 `rec.data.type` 才一直绿灯，真实 agent 一跑就暴露（对端 win10 派活、本机 agent 明明回复了 PONG，invoke 历史却记 failed/runtime-error）。改为兼容两种结构（优先 `rec.type`），并把 `test/context.mjs` 的 stub 换成真实内核事件结构防回归。**这是"派活没收到结果"的真正根因**。落盘诊断证据见 `调查报告/调查报告-派活无结果诊断-20261221.md`。
+- **设置面板：新增工作目录设置项 + 分组折叠优化**（2026-12-21）：①新增「工作目录」字段（`config.cwd`，绝对路径校验），派活会话落该目录、与 DSH 常用目录一致，便于查找；留空跟随宿主默认。②设置面板从 19 项平铺改为「基本 / 网络与节点 / 会合发现 / 模型与高级 / 自动获取」五组 `<details>` 折叠，默认只展开基本组，保存按钮置顶，页面大幅缩短。③配置回显 `auto.cwdSource` 展示当前会话将落在哪个目录。回归 `test/settings-ui.mjs`（真正渲染设置面板）。
+- **联邦日志落盘**：本机配置 `invokeStoreDir: var/federation-invoke`、`auditLogDir: var/federation-audit`，派活成败与错误码可回查（此前空配置不落盘，排查无据）。
+
 ## 0.0.13 (2026-12-21)
 
 - **修复 0.0.12 激活失败回滚到 0.0.11**（2026-12-21）：0.0.12 的 cwd 修复用了 `ctx.workingDirectory?.defaultDirectory`，但 `workingDirectory` 不是插件 `inject` 声明的 baseline 服务，cordis 对未注入属性访问**直接抛错**（可选链挡不住），导致 `federation-panel (dsh-federation): Error: cannot get property "workingDirectory" without inject`，插件 fiber 激活失败被回滚。改为 `ctx.get('workingDirectory')` 安全取服务（缺席返回 undefined），并用带 cordis Proxy 语义（未注入属性访问抛错）的 mock 加回归断言 `test/cwd-meta.mjs`，杜绝再犯。这是 0.0.9「非 baseline 服务别进静态 inject」坑的同源变体（这次是直接属性访问而非 inject 声明）。

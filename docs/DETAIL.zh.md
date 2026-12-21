@@ -69,3 +69,7 @@ hello 帧的 `capabilities` 用版本化 token `<capability>-vN`（`agent-v1` / 
 ### 集成测试拨号顺序
 
 真实 TCP 集成测试里 `LocalTcpTransport` 用 `dialTo` 的一方是主动拨号方：**必须先启动被拨方（监听端），再启动拨号方**，反序会连不上而静默超时（测试挂到 e2e 超时）。见 `test/integration-new.mjs` 的 `await a.start(); await b.start()` 顺序。
+
+### stub 事件结构别造假
+
+executor 的 `extractAssistantText` 从 `agent.session.ownEvents()` 提取 assistant 正文。真实内核 `SessionEvent` 的 `type` 在**事件顶层**（`rec.type === 'assistant/message'`）、正文在 `rec.data.message.content`；曾在 `rec.data.type` 上判型，导致真实 agent 一跑就提取不到正文 → 派活回 `runtime-error`（对端执行成功、发起方却收到失败）。测试 stub 把 type 造假在 `rec.data.type` 才一直绿灯，漏判了两年。铁律：**mock 必须按消费侧的真实数据结构造，别按实现方便造**。0.0.14 改为兼容两种结构，并把 `test/context.mjs` 的 stub 换成真实内核结构。

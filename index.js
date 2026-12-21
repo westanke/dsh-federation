@@ -106,6 +106,10 @@ const EDITABLE_CONFIG = {
   approvalTimeoutMs: v => Number.isInteger(v) && v >= 0 && v <= 600000,
   // 幂等键持久化目录：留空=纯内存；非空=JSONL 落盘（相对工作区）。
   idempotencyDir: v => typeof v === 'string' && v.length <= 512,
+  // 派活会话工作目录：绝对路径（以 / 或盘符开头），留空=跟随宿主默认工作目录。
+  // 目的：让派活 agent 的 cwd 与 DSH 常用工作目录一致（避免落 _no-cwd 或宿主数据目录）。
+  cwd: v => typeof v === 'string' && v.length <= 512 && (v === ''
+    || v.startsWith('/') || /^[A-Za-z]:[\\/]/.test(v)),
 }
 const SECRET_CONFIG_KEYS = ['authToken', 'rendezvousToken', 'gitToken']
 
@@ -191,6 +195,16 @@ export function apply(ctx, config = {}) {
     model: typeof config.model === 'string' ? config.model.trim() : '',
     reasoningEffort: typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : '',
   }
+  // 宿主默认工作目录（仅用于面板展示「当前会是哪个目录」）：非 baseline 服务用 ctx.get 安全取。
+  let hostDefaultCwd = ''
+  try {
+    const wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : undefined
+    if (typeof wd?.defaultDirectory === 'string') hostDefaultCwd = wd.defaultDirectory
+  } catch { /* 服务未就绪，留空展示 */ }
+  if (!hostDefaultCwd && typeof process !== 'undefined' && typeof process.cwd === 'function') {
+    hostDefaultCwd = process.cwd()
+  }
+  const configuredCwd = typeof config.cwd === 'string' && config.cwd.trim() ? config.cwd.trim() : ''
   // 有序模型回退链（用户 2026-12-21 定）：面板按 provider 多选排序后写入。
   // 只在配置合法时接纳；非法/空数组退化为「无链」，维持单模型行为（向后兼容）。
   const modelChain = EDITABLE_CONFIG.modelChain(config.modelChain) ? config.modelChain.map(item => ({
@@ -219,6 +233,7 @@ export function apply(ctx, config = {}) {
           blockedPeers,
           rendezvousBackend, rendezvousUrl, rendezvousNetwork,
           gitPlatform,
+          cwd: configuredCwd,
           modelChain,
         }
         const secrets = {
@@ -228,6 +243,7 @@ export function apply(ctx, config = {}) {
         }
         const auto = {
           hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
+          cwdSource: { value: configuredCwd || hostDefaultCwd, source: configuredCwd ? 'config' : 'host-default' },
           gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source },
           gitOwner: { value: gitRv.owner || '', source: gitRv.ownerSource },
           gitRepo: { value: gitRepo, source: 'fixed' },

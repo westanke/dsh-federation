@@ -83,7 +83,9 @@ function makeCtx(traces, disposers = []) {
           followup(message) { traces.followups.push({ id, message }) },
           async whenIdle() {},
           session: { ownEvents() { return [
-            { data: { type: 'assistant/message', message: { content: [{ type: 'text', text: 'OK' }] } } },
+            // 真实内核 SessionEvent：type 在事件顶层，正文在 data.message（不是 data.type）。
+            { type: 'assistant/message', seq: 1, data: { turn: 1, step: 1,
+              message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }] } } },
           ] } },
           abort() {},
         }

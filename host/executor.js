@@ -102,8 +102,11 @@ export function buildContextText(context) {
 function extractAssistantText(events) {
   let text = ''
   for (const rec of events ?? []) {
+    // 内核 SessionEvent：type 在事件顶层（rec.type），正文在 rec.data.message。
+    // 旧 stub/部分实现把 type 放在 rec.data.type，两种都兼容以免漏提取。
+    const eventType = rec?.type ?? rec?.data?.type
+    if (eventType !== 'assistant/message') continue
     const data = rec?.data
-    if (data?.type !== 'assistant/message') continue
     const content = data.message?.content
     if (!Array.isArray(content)) continue
     for (const part of content) {

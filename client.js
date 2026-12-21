@@ -42,6 +42,9 @@ window.__ModuleLoader__.load({
         fGitPlatform: 'Git platform', fGitOwner: 'Git owner', fGitRepo: 'Git repo',
         fHostId: 'Host ID', fGitToken: 'Git token', fIrohBinary: 'iroh binary', fIrohTicket: 'iroh ticket',
         fModel: 'Default model', fName: 'Display name', fSecretHint: 'leave blank to keep current',
+        fCwd: 'Working directory', hCwd: '[LOCAL ONLY] Directory for dispatched agent sessions. Empty = host default. Set to your usual DSH workspace so sessions are easy to find.',
+        grpBasic: 'Basic', grpNetwork: 'Network & peers', grpRendezvous: 'Discovery', grpModel: 'Models & advanced',
+        grpAuto: 'Auto-detected', settingsCompact: 'Expand a section to edit. Hover a label for details.',
         // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
         hPeerId: '[UNIQUE] Node ID of this host; must differ from every peer.',
         hName: 'Display name shown to peer nodes.', dName: 'DSH',
@@ -97,6 +100,9 @@ window.__ModuleLoader__.load({
         fGitPlatform: 'Git 平台', fGitOwner: 'Git 所有者', fGitRepo: 'Git 仓库',
         fHostId: '主机 ID', fGitToken: 'Git 令牌', fIrohBinary: 'iroh 程序', fIrohTicket: 'iroh ticket',
         fModel: '默认模型', fName: '显示名称', fSecretHint: '留空表示保持不变',
+        fCwd: '工作目录', hCwd: '【本机设置】派活会话落在哪个目录。留空 = 跟随宿主默认；建议填你常用的 DSH 工作目录，会话更容易找到。',
+        grpBasic: '基本', grpNetwork: '网络与节点', grpRendezvous: '会合发现', grpModel: '模型与高级',
+        grpAuto: '自动获取', settingsCompact: '展开分组编辑；鼠标悬停字段名看说明。',
         // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
         hPeerId: '【每台唯一】本主机的节点 ID，必须与其它节点都不同。',
         hName: '对端节点看到的显示名称。', dName: 'DSH',
@@ -208,6 +214,16 @@ window.__ModuleLoader__.load({
         '.dsh-fed-mc-sel .dsh-fed-mc-label{flex:1;min-width:0;word-break:break-all;}',
         '.dsh-fed-mc-move{padding:0 5px;font-size:11px;cursor:pointer;background:transparent;',
         'color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1);border-radius:5px;}',
+        // 设置面板分组折叠：默认展开基本组，其余收起，页面从一长列缩到几屏。
+        '.dsh-fed-grp{border:1px solid var(--dsw-alias-border-l1);border-radius:7px;margin-bottom:6px;overflow:hidden;}',
+        '.dsh-fed-grp>summary{padding:6px 9px;cursor:pointer;list-style:none;font-size:12px;font-weight:600;',
+        'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);user-select:none;}',
+        '.dsh-fed-grp>summary::-webkit-details-marker{display:none;}',
+        '.dsh-fed-grp>summary::before{content:"▸";display:inline-block;margin-right:6px;color:var(--dsw-alias-label-secondary);}',
+        '.dsh-fed-grp[open]>summary::before{content:"▾";}',
+        '.dsh-fed-grp-body{padding:8px 9px 2px;}',
+        // 字段说明收敛为小字一行、最多两行，避免每项撑高。
+        '.dsh-fed-hint{font-size:10px;line-height:1.35;color:var(--dsw-alias-label-secondary);margin:1px 0 4px;}',
       ].join('')
     }
 
@@ -648,212 +664,241 @@ window.__ModuleLoader__.load({
               : `${t.fail}: ${fileOut.code || 'runtime-error'}`),
           ),
           tab === 'settings' && h('div', null,
-            h('div', { className: 'dsh-fed-muted' }, t.settingsHint),
-            h('div', { className: 'dsh-fed-muted', style: { marginTop: 6, lineHeight: 1.6 } }, t.settingsRules),
+            h('div', { className: 'dsh-fed-muted' }, t.settingsCompact),
             !cfg
               ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 8 } }, t.off)
               : h('div', { style: { marginTop: 8 } },
-                // 保存按钮放顶部：设置项多，移动端滚到底容易看不见；不可用时不静默灰掉，点击给明确提示。
-                h('button', {
-                  className: 'dsh-fed-btn', style: { marginBottom: 10 },
-                  disabled: cfgBusy, onClick: saveConfig,
-                }, cfgBusy ? t.settingsSaving : t.settingsSave),
-                cfgOut && h('div', {
-                  className: 'dsh-fed-out', 'data-ok': cfgOut.ok ? '1' : '0',
-                }, cfgOut.text),
-                // 必填/可编辑字段：每项带用途说明小字 + 默认值 placeholder
-                h('div', { className: 'dsh-fed-field' },
-                  h('label', null, t.fPeerId),
-                  hintEl(t.hPeerId),
-                  h('input', {
-                    className: 'dsh-fed-input', value: cfgDraft.peerId ?? '',
-                    'aria-label': t.fPeerId, onChange: e => setCfgField('peerId', e.target.value),
-                  })),
-                h('div', { className: 'dsh-fed-field' },
-                  h('label', null, t.fListenPort),
-                  hintEl(t.hListenPort),
-                  h('input', {
-                    className: 'dsh-fed-input', type: 'number', min: 0, max: 65535,
-                    value: cfgDraft.listenPort || '', placeholder: t.dListenPort,
-                    'aria-label': t.fListenPort,
-                    onChange: e => setCfgField('listenPort', Number(e.target.value)),
-                  })),
-                h('div', { className: 'dsh-fed-field' },
-                  h('label', null, t.fListenHost),
-                  hintEl(t.hListenHost),
-                  h('input', {
-                    className: 'dsh-fed-input', value: cfgDraft.listenHost ?? '127.0.0.1', placeholder: '127.0.0.1',
-                    'aria-label': t.fListenHost, onChange: e => setCfgField('listenHost', e.target.value),
-                  })),
-                h('div', { className: 'dsh-fed-selrow' },
-                  h('label', null, t.fTransport),
-                  hintEl(t.hTransport),
-                  h('select', {
-                    value: cfgDraft.transportMode ?? 'iroh',
-                    'aria-label': t.fTransport,
-                    onChange: e => setCfgField('transportMode', e.target.value),
-                  }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
-                (cfgDraft.transportMode === 'iroh' || cfgDraft.transportMode === 'mesh')
-                  && h('div', { className: 'dsh-fed-field' },
-                    h('label', null, t.irohDownload),
-                    hintEl(t.hIrohDownload),
-                    h('div', { className: 'dsh-fed-gitrow' },
+                // 保存按钮置顶，展开分组即可编辑，不用滚到底。
+                h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 } },
+                  h('button', {
+                    className: 'dsh-fed-btn', disabled: cfgBusy, onClick: saveConfig,
+                  }, cfgBusy ? t.settingsSaving : t.settingsSave),
+                  cfgOut && h('div', {
+                    className: 'dsh-fed-out', 'data-ok': cfgOut.ok ? '1' : '0',
+                    style: { marginTop: 0, flex: 1 },
+                  }, cfgOut.text)),
+                // 联机规则（折叠，默认收起：老用户不用每次看）。
+                h('details', { className: 'dsh-fed-grp' },
+                  h('summary', null, t.settingsRules),
+                  h('div', { className: 'dsh-fed-grp-body dsh-fed-muted' }, t.settingsRules)),
+                // ── 基本 ──
+                h('details', { className: 'dsh-fed-grp', open: true },
+                  h('summary', null, t.grpBasic),
+                  h('div', { className: 'dsh-fed-grp-body' },
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, t.fPeerId),
+                      hintEl(t.hPeerId),
+                      h('input', {
+                        className: 'dsh-fed-input', value: cfgDraft.peerId ?? '',
+                        'aria-label': t.fPeerId, onChange: e => setCfgField('peerId', e.target.value),
+                      })),
+                    // 工作目录：让派活会话落在 DSH 常用目录，与宿主默认一致、便于查找。
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, t.fCwd),
+                      hintEl(`${t.hCwd} ${t.settingsFrom}=${cfg.auto?.cwdSource?.source || '—'}：${cfg.auto?.cwdSource?.value || '—'}`),
+                      h('input', {
+                        className: 'dsh-fed-input', value: cfgDraft.cwd ?? '',
+                        placeholder: cfg.auto?.cwdSource?.value || '',
+                        'aria-label': t.fCwd, onChange: e => setCfgField('cwd', e.target.value),
+                      })),
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, t.fListenPort),
+                      hintEl(t.hListenPort),
+                      h('input', {
+                        className: 'dsh-fed-input', type: 'number', min: 0, max: 65535,
+                        value: cfgDraft.listenPort || '', placeholder: t.dListenPort,
+                        'aria-label': t.fListenPort,
+                        onChange: e => setCfgField('listenPort', Number(e.target.value)),
+                      })),
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, t.fListenHost),
+                      hintEl(t.hListenHost),
+                      h('input', {
+                        className: 'dsh-fed-input', value: cfgDraft.listenHost ?? '127.0.0.1', placeholder: '127.0.0.1',
+                        'aria-label': t.fListenHost, onChange: e => setCfgField('listenHost', e.target.value),
+                      })),
+                    h('div', { className: 'dsh-fed-selrow' },
+                      h('label', null, t.fTransport),
+                      hintEl(t.hTransport),
                       h('select', {
-                        value: irohPlatform,
-                        'aria-label': t.irohPlatform,
-                        onChange: e => setIrohPlatform(e.target.value),
-                      }, (cfg.irohDownload?.platforms || []).map(p =>
-                        h('option', {
-                          key: `${p.platform}-${p.arch}`, value: `${p.platform}-${p.arch}`,
-                        }, `${p.platform}-${p.arch}`))),
-                      h('button', {
-                        className: 'dsh-fed-btn', disabled: irohBusy || !irohPlatform,
-                        onClick: downloadIroh,
-                      }, irohBusy ? t.irohDownloading : t.irohDownloadBtn),
-                    ),
-                    cfg.irohDownload?.installed
-                      && h('div', { className: 'dsh-fed-muted' },
-                        `${t.fIrohBinary}: ${t.irohInstalled}`),
-                    irohOut && h('div', {
-                      className: 'dsh-fed-out', 'data-ok': irohOut.ok ? '1' : '0',
-                    }, irohOut.text),
-                  ),
-                h('div', { className: 'dsh-fed-field' },
-                  h('label', null, `${t.fAllowedPeers}`),
-                  hintEl(t.hAllowedPeers),
-                  h('input', {
-                    className: 'dsh-fed-input',
-                    value: Array.isArray(cfgDraft.allowedPeers) ? cfgDraft.allowedPeers.join(', ') : (cfgDraft.allowedPeers ?? ''),
-                    'aria-label': t.fAllowedPeers,
-                    onChange: e => setCfgField('allowedPeers', e.target.value),
-                  })),
-                h('div', { className: 'dsh-fed-field' },
-                  h('label', null, `${t.fBlockedPeers}`),
-                  hintEl(t.hBlockedPeers),
-                  h('input', {
-                    className: 'dsh-fed-input',
-                    value: Array.isArray(cfgDraft.blockedPeers) ? cfgDraft.blockedPeers.join(', ') : (cfgDraft.blockedPeers ?? ''),
-                    'aria-label': t.fBlockedPeers,
-                    onChange: e => setCfgField('blockedPeers', e.target.value),
-                  })),
-                h('div', { className: 'dsh-fed-field' },
-                  h('label', null, `${t.fAuthToken}（${t.fSecretHint}）`),
-                  hintEl(t.hAuthToken),
-                  h('input', {
-                    className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
-                    value: cfgSecrets.authToken ?? '', placeholder: cfg.secrets?.authToken ? t.settingsSet : t.settingsUnset,
-                    'aria-label': t.fAuthToken, onChange: e => setCfgSecret('authToken', e.target.value),
-                  })),
-                // 会合方式选择
-                h('div', { className: 'dsh-fed-selrow' },
-                  h('label', null, t.fRendezvousBackend),
-                  hintEl(t.hRendezvousBackend),
-                  h('select', {
-                    value: cfgDraft.rendezvousBackend ?? 'git',
-                    'aria-label': t.fRendezvousBackend,
-                    onChange: e => setCfgField('rendezvousBackend', e.target.value),
-                  }, ['http', 'git'].map(m => h('option', { key: m, value: m }, m)))),
-                cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
-                  h('label', null, t.fRendezvousUrl),
-                  hintEl(t.hRendezvousUrl),
-                  h('input', {
-                    className: 'dsh-fed-input', value: cfgDraft.rendezvousUrl ?? '',
-                    'aria-label': t.fRendezvousUrl, onChange: e => setCfgField('rendezvousUrl', e.target.value),
-                  })),
-                cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
-                  h('label', null, `${t.fRendezvousToken}（${t.fSecretHint}）`),
-                  hintEl(t.hRendezvousToken),
-                  h('input', {
-                    className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
-                    value: cfgSecrets.rendezvousToken ?? '',
-                    placeholder: cfg.secrets?.rendezvousToken ? t.settingsSet : t.settingsUnset,
-                    'aria-label': t.fRendezvousToken,
-                    onChange: e => setCfgSecret('rendezvousToken', e.target.value),
-                  })),
-                cfgDraft.rendezvousBackend === 'git' && h('div', null,
-                  // 前：平台下拉；后：令牌粘贴框（留空=维持原值）
-                  h('div', { className: 'dsh-fed-gitrow' },
-                    h('div', null,
-                      h('label', null, t.fGitPlatform),
-                      hintEl(t.hGitPlatform),
-                      h('select', {
-                        value: cfgDraft.gitPlatform ?? 'gitee',
-                        'aria-label': t.fGitPlatform,
-                        onChange: e => setCfgField('gitPlatform', e.target.value),
-                      }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
-                    h('div', null,
-                      h('label', null, `${t.fGitToken}`),
-                      hintEl(t.hGitToken),
+                        value: cfgDraft.transportMode ?? 'iroh',
+                        'aria-label': t.fTransport,
+                        onChange: e => setCfgField('transportMode', e.target.value),
+                      }, ['direct', 'iroh', 'mesh'].map(m => h('option', { key: m, value: m }, m)))),
+                    (cfgDraft.transportMode === 'iroh' || cfgDraft.transportMode === 'mesh')
+                      && h('div', { className: 'dsh-fed-field' },
+                        h('label', null, t.irohDownload),
+                        hintEl(t.hIrohDownload),
+                        h('div', { className: 'dsh-fed-gitrow' },
+                          h('select', {
+                            value: irohPlatform,
+                            'aria-label': t.irohPlatform,
+                            onChange: e => setIrohPlatform(e.target.value),
+                          }, (cfg.irohDownload?.platforms || []).map(p =>
+                            h('option', {
+                              key: `${p.platform}-${p.arch}`, value: `${p.platform}-${p.arch}`,
+                            }, `${p.platform}-${p.arch}`))),
+                          h('button', {
+                            className: 'dsh-fed-btn', disabled: irohBusy || !irohPlatform,
+                            onClick: downloadIroh,
+                          }, irohBusy ? t.irohDownloading : t.irohDownloadBtn),
+                        ),
+                        cfg.irohDownload?.installed
+                          && h('div', { className: 'dsh-fed-muted' },
+                            `${t.fIrohBinary}: ${t.irohInstalled}`),
+                        irohOut && h('div', {
+                          className: 'dsh-fed-out', 'data-ok': irohOut.ok ? '1' : '0',
+                        }, irohOut.text),
+                      ),
+                  )),
+                // ── 网络与节点 ──
+                h('details', { className: 'dsh-fed-grp' },
+                  h('summary', null, t.grpNetwork),
+                  h('div', { className: 'dsh-fed-grp-body' },
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, `${t.fAllowedPeers}`),
+                      hintEl(t.hAllowedPeers),
+                      h('input', {
+                        className: 'dsh-fed-input',
+                        value: Array.isArray(cfgDraft.allowedPeers) ? cfgDraft.allowedPeers.join(', ') : (cfgDraft.allowedPeers ?? ''),
+                        'aria-label': t.fAllowedPeers,
+                        onChange: e => setCfgField('allowedPeers', e.target.value),
+                      })),
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, `${t.fBlockedPeers}`),
+                      hintEl(t.hBlockedPeers),
+                      h('input', {
+                        className: 'dsh-fed-input',
+                        value: Array.isArray(cfgDraft.blockedPeers) ? cfgDraft.blockedPeers.join(', ') : (cfgDraft.blockedPeers ?? ''),
+                        'aria-label': t.fBlockedPeers,
+                        onChange: e => setCfgField('blockedPeers', e.target.value),
+                      })),
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, `${t.fAuthToken}（${t.fSecretHint}）`),
+                      hintEl(t.hAuthToken),
                       h('input', {
                         className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
-                        value: cfgSecrets.gitToken ?? '',
-                        placeholder: cfg.secrets?.gitToken ? t.settingsSet : t.settingsUnset,
-                        'aria-label': t.fGitToken,
-                        onChange: e => setCfgSecret('gitToken', e.target.value),
-                      }))),
-                  // Git 所有者由令牌反查，仓库名固定不可改——两者都只读展示在下方自动项，不再给输入框
-                  h('div', { className: 'dsh-fed-field' },
-                    h('label', null, t.fGitRepo),
-                    hintEl(t.hGitRepo),
-                    h('div', { className: 'dsh-fed-auto' },
-                      `${t.fGitRepo}: ${cfg.auto?.gitRepo?.value ?? 'federation-RENDEZVOUS'} · ${t.settingsFrom}=fixed`))),
-                // 自动获取项：只读展示来源，不给输入框
-                h('div', { className: 'dsh-fed-h', style: { marginTop: 10 } }, t.settingsAuto),
-                h('div', { className: 'dsh-fed-auto' },
-                  `${t.fGitOwner}: ${cfg.auto?.gitOwner?.value || '—'} · ${t.settingsFrom}=${cfg.auto?.gitOwner?.source || '—'}`),
-                h('div', { className: 'dsh-fed-auto' },
-                  `${t.fHostId}: ${cfg.auto?.hostId?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.hostId?.source ?? '—'}`),
-                h('div', { className: 'dsh-fed-auto' },
-                  `${t.fGitToken}: ${cfg.auto?.gitToken?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.gitToken?.source || '—'}`),
-                h('div', { className: 'dsh-fed-auto' },
-                  `${t.fIrohBinary}: ${cfg.auto?.irohBinary?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.irohBinary?.source ?? '—'}`),
-                h('div', { className: 'dsh-fed-auto' },
-                  `${t.fIrohTicket}: ${cfg.auto?.irohTicket?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.irohTicket?.source || '—'}`),
-                h('div', { className: 'dsh-fed-auto' },
-                  `${t.fModel}: ${cfg.auto?.model?.provider ?? '—'} / ${cfg.auto?.model?.model ?? '—'}`),
-                // 默认模型回退链：按 provider 分组多选，勾选顺序 = 回退优先级。
-                h('div', { className: 'dsh-fed-field', style: { marginTop: 10 } },
-                  h('label', null, t.fModelChain),
-                  hintEl(t.hModelChain),
-                  // 已选：有序列表 + 上移/下移/移除
-                  modelChainDraft.length
-                    ? h('div', null, modelChainDraft.map((item, i) =>
-                      h('div', { className: 'dsh-fed-mc-sel', key: `${item.provider}/${item.model}` },
-                        h('span', { className: 'dsh-fed-mc-idx' }, `${i + 1}.`),
-                        h('span', { className: 'dsh-fed-mc-label' }, `${item.provider} / ${item.model}`),
-                        h('button', {
-                          className: 'dsh-fed-mc-move', 'aria-label': t.mcUp,
-                          disabled: i === 0, onClick: () => moveModel(i, -1),
-                        }, '↑'),
-                        h('button', {
-                          className: 'dsh-fed-mc-move', 'aria-label': t.mcDown,
-                          disabled: i === modelChainDraft.length - 1, onClick: () => moveModel(i, 1),
-                        }, '↓'),
-                        h('button', {
-                          className: 'dsh-fed-mc-move', 'aria-label': t.mcRemove,
-                          onClick: () => removeModel(i),
-                        }, '×'))))
-                    : h('div', { className: 'dsh-fed-muted' }, t.mcEmpty),
-                  // 可选项：按 provider 分组
-                  modelCatalog?.available && modelCatalog.groups?.length
-                    ? h('div', { style: { marginTop: 6 } }, modelCatalog.groups.map(group =>
-                      h('div', { className: 'dsh-fed-mc-group', key: group.id },
-                        h('div', { className: 'dsh-fed-mc-gname' }, group.name || group.id),
-                        h('div', { className: 'dsh-fed-mc-opts' }, group.models.map(m => {
-                          const checked = modelChainDraft.some(x =>
-                            x.provider === group.id && x.model === m.id)
-                          return h('label', {
-                            className: 'dsh-fed-mc-opt',
-                            key: `${group.id}/${m.id}`,
-                            title: m.description || m.name,
-                          },
+                        value: cfgSecrets.authToken ?? '', placeholder: cfg.secrets?.authToken ? t.settingsSet : t.settingsUnset,
+                        'aria-label': t.fAuthToken, onChange: e => setCfgSecret('authToken', e.target.value),
+                      })),
+                  )),
+                // ── 会合发现 ──
+                h('details', { className: 'dsh-fed-grp' },
+                  h('summary', null, t.grpRendezvous),
+                  h('div', { className: 'dsh-fed-grp-body' },
+                    h('div', { className: 'dsh-fed-selrow' },
+                      h('label', null, t.fRendezvousBackend),
+                      hintEl(t.hRendezvousBackend),
+                      h('select', {
+                        value: cfgDraft.rendezvousBackend ?? 'git',
+                        'aria-label': t.fRendezvousBackend,
+                        onChange: e => setCfgField('rendezvousBackend', e.target.value),
+                      }, ['http', 'git'].map(m => h('option', { key: m, value: m }, m)))),
+                    cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
+                      h('label', null, t.fRendezvousUrl),
+                      hintEl(t.hRendezvousUrl),
+                      h('input', {
+                        className: 'dsh-fed-input', value: cfgDraft.rendezvousUrl ?? '',
+                        'aria-label': t.fRendezvousUrl, onChange: e => setCfgField('rendezvousUrl', e.target.value),
+                      })),
+                    cfgDraft.rendezvousBackend === 'http' && h('div', { className: 'dsh-fed-field' },
+                      h('label', null, `${t.fRendezvousToken}（${t.fSecretHint}）`),
+                      hintEl(t.hRendezvousToken),
+                      h('input', {
+                        className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
+                        value: cfgSecrets.rendezvousToken ?? '',
+                        placeholder: cfg.secrets?.rendezvousToken ? t.settingsSet : t.settingsUnset,
+                        'aria-label': t.fRendezvousToken,
+                        onChange: e => setCfgSecret('rendezvousToken', e.target.value),
+                      })),
+                    cfgDraft.rendezvousBackend === 'git' && h('div', null,
+                      h('div', { className: 'dsh-fed-gitrow' },
+                        h('div', null,
+                          h('label', null, t.fGitPlatform),
+                          hintEl(t.hGitPlatform),
+                          h('select', {
+                            value: cfgDraft.gitPlatform ?? 'gitee',
+                            'aria-label': t.fGitPlatform,
+                            onChange: e => setCfgField('gitPlatform', e.target.value),
+                          }, ['gitee', 'github', 'atomgit'].map(m => h('option', { key: m, value: m }, m)))),
+                        h('div', null,
+                          h('label', null, `${t.fGitToken}`),
+                          hintEl(t.hGitToken),
                           h('input', {
-                            type: 'checkbox', checked,
-                            onChange: () => toggleModel(group.id, m.id),
-                          }), m.name || m.id)
-                        })))))
-                    : h('div', { className: 'dsh-fed-muted', style: { marginTop: 6 } }, t.mcNoCatalog),
-                ),
+                            className: 'dsh-fed-input', type: 'password', autoComplete: 'new-password',
+                            value: cfgSecrets.gitToken ?? '',
+                            placeholder: cfg.secrets?.gitToken ? t.settingsSet : t.settingsUnset,
+                            'aria-label': t.fGitToken,
+                            onChange: e => setCfgSecret('gitToken', e.target.value),
+                          }))),
+                      h('div', { className: 'dsh-fed-field' },
+                        h('label', null, t.fGitRepo),
+                        hintEl(t.hGitRepo),
+                        h('div', { className: 'dsh-fed-auto' },
+                          `${t.fGitRepo}: ${cfg.auto?.gitRepo?.value ?? 'federation-RENDEZVOUS'} · ${t.settingsFrom}=fixed`))),
+                  )),
+                // ── 模型与高级 ──
+                h('details', { className: 'dsh-fed-grp' },
+                  h('summary', null, t.grpModel),
+                  h('div', { className: 'dsh-fed-grp-body' },
+                    h('div', { className: 'dsh-fed-field' },
+                      h('label', null, t.fModelChain),
+                      hintEl(t.hModelChain),
+                      modelChainDraft.length
+                        ? h('div', null, modelChainDraft.map((item, i) =>
+                          h('div', { className: 'dsh-fed-mc-sel', key: `${item.provider}/${item.model}` },
+                            h('span', { className: 'dsh-fed-mc-idx' }, `${i + 1}.`),
+                            h('span', { className: 'dsh-fed-mc-label' }, `${item.provider} / ${item.model}`),
+                            h('button', {
+                              className: 'dsh-fed-mc-move', 'aria-label': t.mcUp,
+                              disabled: i === 0, onClick: () => moveModel(i, -1),
+                            }, '↑'),
+                            h('button', {
+                              className: 'dsh-fed-mc-move', 'aria-label': t.mcDown,
+                              disabled: i === modelChainDraft.length - 1, onClick: () => moveModel(i, 1),
+                            }, '↓'),
+                            h('button', {
+                              className: 'dsh-fed-mc-move', 'aria-label': t.mcRemove,
+                              onClick: () => removeModel(i),
+                            }, '×'))))
+                        : h('div', { className: 'dsh-fed-muted' }, t.mcEmpty),
+                      modelCatalog?.available && modelCatalog.groups?.length
+                        ? h('div', { style: { marginTop: 6 } }, modelCatalog.groups.map(group =>
+                          h('div', { className: 'dsh-fed-mc-group', key: group.id },
+                            h('div', { className: 'dsh-fed-mc-gname' }, group.name || group.id),
+                            h('div', { className: 'dsh-fed-mc-opts' }, group.models.map(m => {
+                              const checked = modelChainDraft.some(x =>
+                                x.provider === group.id && x.model === m.id)
+                              return h('label', {
+                                className: 'dsh-fed-mc-opt',
+                                key: `${group.id}/${m.id}`,
+                                title: m.description || m.name,
+                              },
+                              h('input', {
+                                type: 'checkbox', checked,
+                                onChange: () => toggleModel(group.id, m.id),
+                              }), m.name || m.id)
+                            })))))
+                        : h('div', { className: 'dsh-fed-muted', style: { marginTop: 6 } }, t.mcNoCatalog),
+                    ),
+                  )),
+                // ── 自动获取（只读） ──
+                h('details', { className: 'dsh-fed-grp' },
+                  h('summary', null, t.settingsAuto),
+                  h('div', { className: 'dsh-fed-grp-body' },
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fGitOwner}: ${cfg.auto?.gitOwner?.value || '—'} · ${t.settingsFrom}=${cfg.auto?.gitOwner?.source || '—'}`),
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fHostId}: ${cfg.auto?.hostId?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.hostId?.source || '—'}`),
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fGitToken}: ${cfg.auto?.gitToken?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.gitToken?.source || '—'}`),
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fIrohBinary}: ${cfg.auto?.irohBinary?.value ?? '—'} · ${t.settingsFrom}=${cfg.auto?.irohBinary?.source || '—'}`),
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fIrohTicket}: ${cfg.auto?.irohTicket?.configured ? t.settingsSet : t.settingsUnset} · ${t.settingsFrom}=${cfg.auto?.irohTicket?.source || '—'}`),
+                    h('div', { className: 'dsh-fed-auto' },
+                      `${t.fModel}: ${cfg.auto?.model?.provider ?? '—'} / ${cfg.auto?.model?.model ?? '—'}`),
+                  )),
               )),
         )
       }

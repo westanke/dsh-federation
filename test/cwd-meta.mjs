@@ -116,6 +116,7 @@ async function main() {
     assert.ok('cwd' in seen, 'meta 必须带 cwd 键')
   }
 
+
   console.log('PASS cwd-meta：显式 > 宿主默认 > process.cwd 兜底，meta.cwd 永为明确字符串')
 }
 
