@@ -133,3 +133,9 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 ### 后台派活与结果回收（成员异步协作）
 
 `federation_dispatch` 原实现 `await invoke()` 直到对端 `invoke-done`，本地 agent 在工具调用期间被阻塞；`daemon.taskProgress` 完成后即删，`invokeStore` 默认不落盘，因此没有「事后取回结果」的工具。0.0.22 新增 `wait?: boolean`（默认 true 保持同步语义）：`wait:false` 时本机先生成 callId 并立即返回 `{ok:true, status:'pending', callId}`，`invoke()` Promise 在后台继续结算；结算结果（ok / code / text / startedAt / endedAt / durationMs）写入有界内存表 `asyncResults`（200 条 FIFO），新增 `federation_result` 工具按 callId 或最近列表取回。`federation_result` 与 `federation_dispatch` 一并加入派活会话 `FED_DENIED_TOOLS`，避免被派活方再发起协作。内存结果表不落盘、不回显路径；需要持久化仍由 `invokeStoreDir` 的历史记录承担。回归 `test/background-dispatch.mjs`。
+
+### 团队成员管理与任务板（0.0.23）
+
+把在线对端当本机智能团队成员管理：`federation_team`（list/set/remove）维护 peerId → `{role, description}` 的角色画像，按宪法 §1.2 属于【本机设置】，有界 64 条，落盘 `var/federation-team.json`（可配 `teamStoreDir`），**不做跨主机同步**，不采集路径/IP/令牌；`federation-peers` system prompt 对在线成员追加 `role: …` 与职责，让本地 agent 知道该派给谁。新增 `federation_tasks` 任务板：把 `daemon.statusSnapshot()` 的在途任务与 `asyncResults` 的已完成结果按 callId 合并，带 peer/role/status/text/绝对时间，支持 `callId`/`peer`/`role`/`status` 过滤——后台派活后可继续干活、随时回看任务板。两个新工具加入派活会话 `FED_DENIED_TOOLS`，防止被派活方反向管理本机成员。回归 `test/team-management.mjs`（角色落盘、prompt 注入、任务板按角色过滤）。
+
+面板可视化与本机管理面：`/federation/team`（GET/POST/DELETE）与 `/federation/tasks`（GET 按 callId/peer/role/status 过滤）是本机管理面端点（宪法 §1.1 例外，不跨主机同步），供设置页顶部「智能团队」卡片渲染成员角色编辑与任务板；`/federation/peers` 对在线成员带 `role`/`description`。输入框工具行与输入框下方状态条统一 `border-radius:999px` 胶囊样式，浮层列成员角色徽章与最近任务，点开可直接快速派活。回归 `test/team-ui-api.mjs`。

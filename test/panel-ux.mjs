@@ -59,16 +59,25 @@ let captured = null
 globalThis.window = { __ModuleLoader__: { load: mod => { captured = mod } } }
 await import('../client.js')
 
-// FederationPanel useState 顺序（面板只留设置后）：
-// 0 localeId 1 peers 2 available 3 cfg 4 cfgDraft 5 cfgSecrets 6 cfgBusy 7 cfgOut
-// 8 modelCatalog 9 modelChainDraft 10 irohPlatform 11 irohBusy 12 irohOut
+// FederationPanel useState 顺序（智能团队可视化 + 只留设置）：
+// 0 localeId 1 peers 2 available 3 teamMembers 4 teamTasks 5 roleDrafts 6 descDrafts
+// 7 teamFilterRole 8 teamFilterStatus 9 teamOut 10 cfg 11 cfgDraft 12 cfgSecrets
+// 13 cfgBusy 14 cfgOut 15 modelCatalog 16 modelChainDraft 17 irohPlatform 18 irohBusy 19 irohOut
 const peers = [
   { id: 'peer-a', name: '节点A', capabilities: ['agent-v1', 'file-v1', 'status-v9'], online: true },
 ]
+const teamMembers = [
+  { id: 'peer-a', name: '节点A', role: 'build', description: '构建机', online: true, capabilities: ['agent-v1'] },
+]
+const teamTasks = [
+  { callId: 'call-1', peer: 'peer-a', role: 'build', status: 'ok', text: '完成构建', startedAt: '2026-12-22 13:00:00' },
+]
 const cfgValue = { editable: { peerId: 'node-a' }, secrets: {}, auto: {}, irohDownload: { platforms: [], installed: true } }
 const panelState = {
-  1: peers, 2: true, 3: cfgValue, 4: { peerId: 'node-a' }, 5: {}, 6: false, 7: null,
-  8: { available: false, groups: [] }, 9: [], 10: '', 11: false, 12: null,
+  1: peers, 2: true, 3: teamMembers, 4: teamTasks, 5: { 'peer-a': 'build' },
+  6: { 'peer-a': '构建机' }, 7: '', 8: '', 9: null,
+  10: cfgValue, 11: { peerId: 'node-a' }, 12: {}, 13: false, 14: null,
+  15: { available: false, groups: [] }, 16: [], 17: '', 18: false, 19: null,
 }
 
 function makeReact(state) {
@@ -110,6 +119,8 @@ function collect(node, out) {
   if (node == null || typeof node === 'boolean') return
   if (typeof node === 'string' || typeof node === 'number') { out.texts.push(String(node)); return }
   if (Array.isArray(node)) {
+    // 纯子节点数组（如 members.map(...)）：逐项收集，不当作 React 元素解析 props。
+    if (Array.isArray(node[0])) { for (const child of node) collect(child, out); return }
     if (typeof node[0] === 'string') out.tags.push(node[0])
     const props = node[1]
     if (props && typeof props === 'object' && !Array.isArray(props)) {
@@ -136,6 +147,8 @@ function collect(node, out) {
   assert.ok(o.classes.includes('dsh-fed-savebar'), '应渲染独立保存栏')
   assert.ok(o.classes.includes('dsh-fed-badge') && o.classes.includes('dsh-fed-rule'), '应渲染分类徽章与联机规则清单')
   assert.ok(o.classes.includes('dsh-fed-arow'), '自动获取区应键值对齐')
+  assert.ok(o.classes.includes('dsh-fed-team') && o.classes.includes('dsh-fed-team-card'), '应渲染智能团队可视化成员卡')
+  assert.ok(o.classes.includes('dsh-fed-team-task') && o.texts.some(t => t.includes('完成构建')), '应渲染任务板')
   for (const k of ['unique', 'match', 'local', 'secret']) {
     assert.ok(o.kinds.includes(k), `应渲染 ${k} 分类徽章`)
   }

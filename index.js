@@ -31,6 +31,7 @@ import {
   downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
 } from './host/iroh-download.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 
@@ -234,6 +235,71 @@ export function apply(ctx, config = {}) {
   const blockedPeers = Array.isArray(config.blockedPeers) ? config.blockedPeers : []
   const isPeerAllowed = id => !blockedPeers.includes(id)
     && (allowedPeers.length === 0 || allowedPeers.includes(id))
+
+  // 团队成员画像（0.0.22）：角色/职责是本机视角的【本机设置】，不做跨主机同步。
+  // 落盘默认工作区 var/federation-team.json（禁写 /tmp），文件损坏时空表起步不阻塞插件。
+  const teamFilePath = typeof config.teamStoreDir === 'string' && config.teamStoreDir.trim()
+    ? path.join(config.teamStoreDir.trim(), 'members.json')
+    : path.resolve('var/federation-team.json')
+  const teamRoles = new Map()
+  const TEAM_MAX = 64
+  try {
+    if (existsSync(teamFilePath)) {
+      const raw = JSON.parse(readFileSync(teamFilePath, 'utf8'))
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [id, value] of Object.entries(raw)) {
+          if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !value || typeof value !== 'object') continue
+          teamRoles.set(id, {
+            role: typeof value.role === 'string' ? value.role.slice(0, 64) : '',
+            description: typeof value.description === 'string' ? value.description.slice(0, 200) : '',
+          })
+          if (teamRoles.size >= TEAM_MAX) break
+        }
+      }
+    }
+  } catch { /* 损坏文件当作空表，不让插件激活失败 */ }
+  const saveTeamRoles = () => {
+    try {
+      mkdirSync(path.dirname(teamFilePath), { recursive: true })
+      const obj = {}
+      for (const [id, value] of teamRoles) obj[id] = value
+      writeFileSync(teamFilePath, `${JSON.stringify(obj, null, 2)}\n`, 'utf8')
+      return true
+    } catch { return false }
+  }
+  const teamMemberInfo = peer => {
+    const team = teamRoles.get(peer.id) ?? {}
+    return {
+      id: peer.id, name: peer.name || peer.id, online: peer.online !== false,
+      role: team.role || '', description: team.description || '',
+      capabilities: Array.isArray(peer.capabilities) ? peer.capabilities : [],
+      env: peer.env && typeof peer.env === 'object' ? peer.env : {},
+    }
+  }
+  const listTeamMembers = () => {
+    const members = daemon.peers().map(teamMemberInfo)
+    const seen = new Set(members.map(m => m.id))
+    for (const id of teamRoles.keys()) {
+      if (!seen.has(id)) members.push(teamMemberInfo({ id, name: id, online: false }))
+    }
+    return members.slice(0, TEAM_MAX)
+  }
+  const setTeamRole = (id, role, description) => {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return { ok: false, code: 'invalid-params' }
+    const r = typeof role === 'string' ? role.trim().slice(0, 64) : ''
+    const d = typeof description === 'string' ? description.trim().slice(0, 200) : ''
+    if (!r && !d) return { ok: false, code: 'invalid-params' }
+    if (!teamRoles.has(id) && teamRoles.size >= TEAM_MAX) return { ok: false, code: 'payload-too-large' }
+    const prev = teamRoles.get(id) ?? {}
+    teamRoles.set(id, { role: r || prev.role || '', description: d || prev.description || '' })
+    if (!saveTeamRoles()) return { ok: false, code: 'runtime-error' }
+    return { ok: true, members: [teamMemberInfo({ id, name: id, online: true })] }
+  }
+  const removeTeamRole = id => {
+    if (!teamRoles.delete(id)) return { ok: false, code: 'not-found' }
+    if (!saveTeamRoles()) return { ok: false, code: 'runtime-error' }
+    return { ok: true }
+  }
 
   // 配置面板路由独立于 daemon 就绪：未配置 peerId 时也必须能读、能写，
   // 否则「配置入口」与「daemon 已就绪」互相依赖，用户无法从零启用（issue IL4GLZ）。
@@ -613,15 +679,51 @@ export function apply(ctx, config = {}) {
   // 有界 FIFO（200 条），供 federation_result 事后取回；不落盘、不回显路径。
   const asyncResults = new Map()
   const ASYNC_RESULT_MAX = 200
-  const rememberAsyncResult = (callId, promise) => {
+  const rememberAsyncResult = (callId, target, promise) => {
     const settle = value => {
-      asyncResults.set(callId, { ...value, callId, status: value?.ok ? 'ok' : 'failed' })
+      asyncResults.set(callId, { ...value, callId, target, status: value?.ok ? 'ok' : 'failed' })
       while (asyncResults.size > ASYNC_RESULT_MAX) asyncResults.delete(asyncResults.keys().next().value)
     }
     promise.then(settle, err => settle({
       ok: false, code: 'runtime-error', text: String(err?.message ?? ''),
       startedAt: '', endedAt: '', startedAtText: '', endedAtText: '', durationMs: 0,
     }))
+  }
+  // 任务板统一视图：在途（daemon.statusSnapshot）+ 后台已完成（asyncResults），供工具与面板共用。
+  const listTeamTasks = args => {
+    const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
+    const peerFilter = typeof args?.peer === 'string' ? args.peer.trim() : ''
+    const roleFilter = typeof args?.role === 'string' ? args.role.trim().toLowerCase() : ''
+    const statusFilter = typeof args?.status === 'string' ? args.status.trim() : ''
+    if (callId) {
+      const done = asyncResults.get(callId)
+      const live = daemon.statusSnapshot(callId)[0]
+      const row = done
+        ? { ...done, peer: done.target || '', role: teamRoles.get(done.target)?.role || '', source: 'completed' }
+        : (live ? { ...live, role: teamRoles.get(live.peer)?.role || '', text: live.lastText || '', source: 'running' } : null)
+      return { ok: true, tasks: row ? [row] : [] }
+    }
+    const rows = new Map()
+    for (const task of daemon.statusSnapshot()) {
+      rows.set(task.callId, {
+        ...task, role: teamRoles.get(task.peer)?.role || '',
+        text: task.lastText || '', source: 'running',
+      })
+    }
+    for (const [id, result] of asyncResults) {
+      rows.set(id, {
+        callId: id, peer: result.target || '', role: teamRoles.get(result.target)?.role || '',
+        status: result.status, code: result.code || '', text: result.text || '',
+        startedAt: result.startedAt, endedAt: result.endedAt, durationMs: result.durationMs,
+        source: 'completed',
+      })
+    }
+    let list = [...rows.values()]
+    if (peerFilter) list = list.filter(t => t.peer === peerFilter)
+    if (roleFilter) list = list.filter(t => String(t.role).toLowerCase().includes(roleFilter))
+    if (statusFilter) list = list.filter(t => t.status === statusFilter)
+    list.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')))
+    return { ok: true, tasks: list.slice(0, 50) }
   }
 
   // 派活：收集 chunk 供一次性 REST 返回；emit 回调把 chunk 实时推给 SSE 流。
@@ -725,11 +827,14 @@ export function apply(ctx, config = {}) {
     const peers = daemon.peers()
     const lines = peers.map(p => {
       const env = describeEnv(p.env)
-      return `- ${p.id}${p.name && p.name !== p.id ? ` (${p.name})` : ''}${env ? ` [${env}]` : ''}`
+      const team = teamRoles.get(p.id) ?? {}
+      const role = team.role ? ` (role: ${team.role})` : ''
+      const duty = team.description ? ` — ${team.description}` : ''
+      return `- ${p.id}${p.name && p.name !== p.id ? ` (${p.name})` : ''}${role}${env ? ` [${env}]` : ''}${duty}`
     })
     return [
       '# Federated peers (dsh-federation)',
-      'These remote DSH agents are online and can be dispatched tasks via the federation_dispatch tool.',
+      'These remote DSH agents are online and can be dispatched tasks via the federation_dispatch tool. Each peer is a managed team member; its role and responsibility below tell you which work to assign.',
       'Each line lists the peer id, name, and its self-reported environment/capabilities (os, arch, language, runtime, tools such as adb/hdc).',
       'To check a dispatched task\'s live progress without waiting for its reply, use the federation_status tool (the remote daemon answers directly, even if its agent is stuck).',
       peers.length ? lines.join('\n') : '(no peers online)',
@@ -840,7 +945,7 @@ export function apply(ctx, config = {}) {
           const running = invoke(target, 'agent', params, undefined, callId, inheritedVia)
           if (args?.wait === false) {
             // 后台派活：立即交还控制权，本地 agent 继续自己的活；结果进 asyncResults。
-            rememberAsyncResult(callId, running)
+            rememberAsyncResult(callId, target, running)
             return { ok: true, status: 'pending', callId, text: `已后台派活给 ${target}；用 federation_result 查询 callId=${callId}` }
           }
           const res = await running
@@ -889,6 +994,94 @@ export function apply(ctx, config = {}) {
             ? (asyncResults.has(callId) ? [asyncResults.get(callId)] : [])
             : [...asyncResults.values()].slice(-20).reverse()
           return { ok: true, results }
+        },
+      }))
+      // 团队成员管理：角色/职责是本机视角的成员画像，落盘工作区，供派活决策使用。
+      offs.push(scope.tools.register({
+        name: 'federation_team',
+        description: 'Manage remote DSH hosts as your team members: list online members with role, responsibility and capabilities, or set/clear a member role. Roles are local-only notes used to decide whom to dispatch.',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['list', 'set', 'remove'], description: 'list = members; set = assign role/responsibility; remove = clear role.' },
+            id: { type: 'string', description: 'Peer id to set/remove (exact id from the member list).' },
+            role: { type: 'string', description: 'Short role label, e.g. "Windows build host".' },
+            description: { type: 'string', description: 'What this member is good at / responsible for.' },
+          },
+          required: ['action'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              code: { type: 'string' },
+              members: { type: 'array', items: { type: 'object' } },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? (Array.isArray(value.members)
+                ? (value.members.length
+                  ? value.members.map(m => `- ${m.id}${m.role ? ` [${m.role}]` : ''}${m.online ? '' : ' (offline)'}${m.description ? ` · ${m.description}` : ''}`).join('\n')
+                  : '(暂无成员)')
+                : '已更新成员画像')
+              : `team failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          const action = typeof args?.action === 'string' ? args.action.trim() : 'list'
+          if (action === 'set') {
+            const id = typeof args?.id === 'string' ? args.id.trim() : ''
+            return setTeamRole(id, args.role, args.description)
+          }
+          if (action === 'remove') {
+            const id = typeof args?.id === 'string' ? args.id.trim() : ''
+            return removeTeamRole(id)
+          }
+          if (action === 'list') {
+            return { ok: true, members: listTeamMembers() }
+          }
+          return { ok: false, code: 'invalid-params' }
+        },
+      }))
+      // 任务板：在途任务（daemon.statusSnapshot）+ 已完成结果（asyncResults）统一视图。
+      offs.push(scope.tools.register({
+        name: 'federation_tasks',
+        description: 'Team task board: list in-flight and completed federation dispatches with peer, role, status, result and absolute times; filter by callId, peer, role or status. Use this to keep tracking work after a background dispatch.',
+        parameters: {
+          type: 'object',
+          properties: {
+            callId: { type: 'string', description: 'Optional: read one task by callId.' },
+            peer: { type: 'string', description: 'Optional: only tasks for this peer id.' },
+            role: { type: 'string', description: 'Optional: only tasks whose member role contains this text.' },
+            status: { type: 'string', description: 'Optional: running/queued/ok/failed.' },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              tasks: { type: 'array', items: { type: 'object' } },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? (value.tasks?.length
+                ? value.tasks.map(t => `- ${t.callId} [${t.status}] ${t.peer || '?'}${t.role ? ` (${t.role})` : ''} · ${String(t.text ?? '').slice(0, 120)} · 起于 ${t.startedAt || '?'}`).join('\n')
+                : '(暂无任务)')
+              : `tasks failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          return listTeamTasks(args)
         },
       }))
       // 会话进度主动查询：daemon 层 pull 帧，对端 daemon 直接答，不依赖对端 agent 回话。
@@ -1125,7 +1318,7 @@ export function apply(ctx, config = {}) {
     const offPeers = ctx.webServer.register({
       kind: 'exact', path: '/federation/peers',
         handler: (_req, res) => json(res, 200, {
-          peers: daemon.peers(),
+          peers: daemon.peers().map(teamMemberInfo),
           available: true,
           self: {
             id: peerId, name, capabilities: ADVERTISED_CAPABILITIES,
@@ -1147,6 +1340,42 @@ export function apply(ctx, config = {}) {
             } : {}),
           },
         }),
+    })
+    // 智能团队管理（本机管理面）：面板可视化读写角色画像与任务板，不跨主机同步。
+    const offTeam = ctx.webServer.register({
+      kind: 'exact', path: '/federation/team',
+      handler: async (req, res) => {
+        try {
+          const method = String(req.method || 'GET').toUpperCase()
+          if (method === 'GET') { json(res, 200, { ok: true, members: listTeamMembers() }); return }
+          const body = await readBody(req)
+          const id = typeof body?.id === 'string' ? body.id.trim() : ''
+          if (method === 'POST') {
+            const r = setTeamRole(id, body.role, body.description)
+            json(res, r.ok ? 200 : 400, r)
+            return
+          }
+          if (method === 'DELETE') {
+            const r = removeTeamRole(id)
+            json(res, r.ok ? 200 : 400, r)
+            return
+          }
+          json(res, 405, { ok: false, code: 'invalid-params' })
+        } catch {
+          json(res, 400, { ok: false, code: 'invalid-params' })
+        }
+      },
+    })
+    const offTasks = ctx.webServer.register({
+      kind: 'exact', path: '/federation/tasks',
+      handler: (req, res) => {
+        try {
+          const u = new URL(req.url || '/federation/tasks', 'http://localhost')
+          json(res, 200, listTeamTasks(Object.fromEntries(u.searchParams)))
+        } catch {
+          json(res, 400, { ok: false, code: 'invalid-params' })
+        }
+      },
     })
     const offIroh = ctx.webServer.register({
       kind: 'exact', path: '/federation/iroh-ticket',
@@ -1542,7 +1771,7 @@ export function apply(ctx, config = {}) {
     })
 
     return () => {
-      offPeers(); offInvoke(); offCancel(); offHistory(); offStatus(); offBatch(); offStream(); offHealth()
+      offPeers(); offTeam(); offTasks(); offInvoke(); offCancel(); offHistory(); offStatus(); offBatch(); offStream(); offHealth()
       offAudit(); offDiagnostics(); offModel()
       offFileSend(); offFileList(); offFileDownload(); offFileCancel(); offFileRemove()
       offIroh(); offRoom(); offRoomSend(); offRoomMessages(); offRoomRooms()

@@ -30,16 +30,18 @@ await import('../client.js')
 // mock React：按 FederationPanel 的 useState 声明顺序喂值，cfg 设为非空，
 // 让设置面板整棵 JSX 真正执行（抓括号/字段遗漏/运行时错误）。
 // 面板已改为只留设置页、无 tab；声明顺序见 client.js FederationPanel：
-// 0 localeId,1 peers,2 available,3 cfg,4 cfgDraft,5 cfgSecrets,6 cfgBusy,7 cfgOut,
-// 8 modelCatalog,9 modelChainDraft,10 irohPlatform,11 irohBusy,12 irohOut。
+// 0 localeId,1 peers,2 available,3 teamMembers,4 teamTasks,5 roleDrafts,6 descDrafts,
+// 7 teamFilterRole,8 teamFilterStatus,9 teamOut,10 cfg,11 cfgDraft,12 cfgSecrets,
+// 13 cfgBusy,14 cfgOut,15 modelCatalog,16 modelChainDraft,17 irohPlatform,18 irohBusy,19 irohOut。
 const cfgValue = { editable: { peerId: 'node-a', cwd: '/media/wangke/OFFICE/workspace' },
   secrets: {}, auto: { cwdSource: { value: '/media/wangke/OFFICE/workspace', source: 'config' } },
   irohDownload: { platforms: [{ platform: 'linux', arch: 'x64' }], installed: false } }
 const stateByIndex = {
-  1: [], 2: true, 3: cfgValue,
-  4: { peerId: 'node-a', cwd: '/media/wangke/OFFICE/workspace', listenHost: '127.0.0.1' },
-  5: {}, 6: false, 7: null, 8: { available: false, groups: [] }, 9: [],
-  10: '', 11: false, 12: null,
+  1: [], 2: true, 3: [], 4: [], 5: {}, 6: {}, 7: '', 8: '', 9: null,
+  10: cfgValue,
+  11: { peerId: 'node-a', cwd: '/media/wangke/OFFICE/workspace', listenHost: '127.0.0.1' },
+  12: {}, 13: false, 14: null, 15: { available: false, groups: [] }, 16: [],
+  17: '', 18: false, 19: null,
 }
 let stateIdx = 0
 const React = {

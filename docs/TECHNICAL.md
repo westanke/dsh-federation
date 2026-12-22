@@ -99,6 +99,15 @@
 | GET | `/federation/room/messages?replay=` | 房间消息（环形缓冲 200 条；`replay=1` 回放落盘） |
 | GET | `/federation/room/rooms` | 列出所有房间 |
 
+### 智能团队（本机管理面，不跨主机同步）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/federation/team` | 成员角色画像列表（在线 peer + 已设角色的离线成员，带 role/description/capabilities） |
+| POST | `/federation/team` | `{id, role?, description?}` 设置角色/职责，落盘 `var/federation-team.json`（可配 `teamStoreDir`） |
+| DELETE | `/federation/team` | `{id}` 清除角色画像 |
+| GET | `/federation/tasks?callId=&peer=&role=&status=` | 任务板：合并 daemon 在途任务与 `asyncResults` 后台已完成结果，按 callId/peer/role/status 过滤 |
+
 ## 语义与规则
 
 - **取消**：发起方本地 pending 立即 resolve 成 `{ok:false, code:'cancelled'}`，同时发 `invoke-cancel` 帧；对端 daemon 用 `AbortController` 中止执行器，取消后不再回传 chunk。重复取消返回 404。
@@ -194,7 +203,8 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **派活约束同类矛盾全修**（issue 本地留档，0.0.21，`test/fed-contradictions.mjs`）：①派活 agent 的 `agent.ctx` 装作用域级硬守卫（`tools.restrict({deny: FED_DENIED_TOOLS})` + 同名 `systemPrompt.section` 屏蔽 `tool:goal`/`tool:schedule`/`tool:workflow`/`tool:ralph`/`tool:subagent`/`team:policy`，普通会话零影响）；②工具描述中性化；③`@成员` `matchEnter` 与 REST `/federation/invoke` 拦 `fed-` 并透传 `via`；④失败回执工具渲染补绝对时间；⑤`cordis.patch.yml` 默认对齐 `iroh`/`git`；⑥清理 `name`/「房间码」残留；⑦明确 `decide()` 为入站高危门禁、出站 `federation_file` 由路径白名单/体积/sha256 约束。
 - **房间消息 list 统一读内存 + 落盘**（issue 本地留档，0.0.22，`test/room-list.mjs`）：`federation_room list` 原只读 `roomStore.read()`，`roomStoreDir` 留空时 `send` 成功却列不出；改为 `readRoomMessages()` 合并内存缓冲与落盘、按 `(roomId,peerId,sequence,time)` 去重排序，`/federation/room/rooms` 同步纳入内存房间。
 - **后台派活 + 结果回收**（issue 本地留档，0.0.22，`test/background-dispatch.mjs`）：`federation_dispatch` 加 `wait?: boolean`，`wait:false` 立即返回 `{ok:true,status:'pending',callId}`；`invoke()` 后台结算后写入有界内存表 `asyncResults`（200 FIFO），新工具 `federation_result` 按 callId/最近列表取回；派活会话拒绝清单纳入 `federation_result`。
-- **全量**：`npm run check` 全绿、44 套 e2e 退出码 0（audit-fixes / background-dispatch / bugfix-regressions / capabilities / config-settings / context / conversation-tools / cwd-meta / e2e / encryption / enhancements / entry-slot / fallback-reason / fed-contradictions / fed-guard-prompt / file-transfer / git-rendezvous / goal-guard-degraded / hardening / idempotency / integration-new / iroh / iroh-download / iroh-fullmesh / loop-chain / loop-guard / member-environment / mesh / model-fallback / owner-from-token / package-consistency / panel-ux / peer-policy / permission / receipt-time / reconnect / reliability / rendezvous / retry-inflight / room-list / room-store / security-assertions / settings-ui / status）。
+- **团队成员管理与任务板**（issue 本地留档，0.0.23 未发布，`test/team-management.mjs` + `test/team-ui-api.mjs`）：`federation_team` 角色画像落盘 `var/federation-team.json`（可配 `teamStoreDir`，有界 64，不跨主机同步）；`federation-peers` 注入角色/职责；`federation_tasks` 合并 `daemon.statusSnapshot()` 在途与 `asyncResults` 已完成，按 callId/peer/role/status 过滤；两工具加入派活会话拒绝清单。面板顶部「智能团队」可视化成员卡（角色/职责编辑）+ 任务板；输入框工具行与输入框下方状态条统一 `border-radius:999px` 胶囊样式，胶囊浮层带角色徽章与任务板；本机管理面新增 `/federation/team` 与 `/federation/tasks`。
+- **全量**：`npm run check` 全绿、46 套 e2e 退出码 0（audit-fixes / background-dispatch / bugfix-regressions / capabilities / config-settings / context / conversation-tools / cwd-meta / e2e / encryption / enhancements / entry-slot / fallback-reason / fed-contradictions / fed-guard-prompt / file-transfer / git-rendezvous / goal-guard-degraded / hardening / idempotency / integration-new / iroh / iroh-download / iroh-fullmesh / loop-chain / loop-guard / member-environment / mesh / model-fallback / owner-from-token / package-consistency / panel-ux / peer-policy / permission / receipt-time / reconnect / reliability / rendezvous / retry-inflight / room-list / room-store / security-assertions / settings-ui / status / team-management / team-ui-api）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

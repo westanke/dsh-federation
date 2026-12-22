@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.23 (未发布)
+
+- **团队成员管理与任务板**（2026-12-22 用户「做」→「加可视化」）：把在线对端当本机智能团队成员管理。①新增 `federation_team`（list/set/remove）：角色/职责是本机视角【本机设置】，有界 64 条，落盘 `var/federation-team.json`（可配 `teamStoreDir`），不跨主机同步；②`federation-peers` system prompt 对每个成员追加 `role`/职责，让本地 agent 知道派给谁；③新增 `federation_tasks` 任务板：合并 `daemon.statusSnapshot()` 在途任务与 `asyncResults` 已完成结果，按 `callId`/`peer`/`role`/`status` 过滤；④`federation_team`/`federation_tasks` 加入派活会话 `FED_DENIED_TOOLS`，防被派活方反向管理；⑤面板顶部「智能团队」可视化成员卡（角色/职责编辑）+ 任务板；输入框工具行与输入框下方状态条统一 `border-radius:999px` 胶囊样式，浮层带角色徽章与任务板；本机管理面新增 `/federation/team` 与 `/federation/tasks`。新增 `test/team-management.mjs` + `test/team-ui-api.mjs`，`npm run check` 全绿（46 套 e2e 退出码 0）。issue 本地留档 `调查报告/issue-本地留档-团队成员管理与任务板-20261222.md`。
+
 ## 0.0.22 (2026-12-22)
 
 - **后台派活 + 结果回收**（2026-12-22 用户「把对端当智能团队成员、执行时不要卡在等待界面」）：`federation_dispatch` 新增 `wait?: boolean`（默认 true 保持同步语义）。`wait:false` 时立即返回 `{ok:true, status:'pending', callId}`，`invoke()` 在后台继续跑，本地 agent 不被工具调用阻塞；结算结果写入有界内存表（200 条 FIFO），新增 `federation_result`（按 callId 或最近列表）事后取回。派活会话 `FED_DENIED_TOOLS` 纳入 `federation_result`。新增 `test/background-dispatch.mjs`，`npm run check` 全绿（44 套 e2e 退出码 0）。issue 本地留档 `调查报告/issue-本地留档-后台派活与结果回收-20261222.md`。

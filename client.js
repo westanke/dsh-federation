@@ -5,10 +5,11 @@
  * 派活 / 房间 / 文件都由会话页承担（@成员派活、federation_dispatch/room/file 工具），
  * 人类不在插件页做这些操作。配置仍走同源 REST /federation/*，daemon 缺席时显示「未启用」。
  *
- * 外观严格对齐 DSH Web：StateDot 的 data-state 状态点、紧凑胶囊、--dsw-alias-* 白名单 token。
- * 会话页入口：输入框工具行左侧可点击胶囊（conversation.input.left），点开列出在线节点并快速派活；
- * 输入框下方状态条胶囊（conversation.composer.dock）为纯展示。两者都是 session scope 槽位，
- * 丢失只影响快捷入口，@派活与工具在 root scope 注册、不受影响。
+ * 外观严格对齐 DSH Web：StateDot 的 data-state 状态点、圆角胶囊、--dsw-alias-* 白名单 token。
+ * 设置页顶部「智能团队」可视化：成员角色画像编辑（本机设置）+ 任务板（在途 + 已完成）。
+ * 会话页入口：输入框工具行左侧胶囊（conversation.input.left）与输入框下方状态条胶囊
+ * （conversation.composer.dock）统一胶囊样式，点开列节点/角色/任务板并快速派活。两者都是
+ * session scope 槽位，丢失只影响快捷入口，@派活与工具在 root scope 注册、不受影响。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-federation',
@@ -31,6 +32,15 @@ window.__ModuleLoader__.load({
         capsuleOpen: 'Federated peers — click to view and dispatch',
         capsuleTitle: 'Online peers', capsuleHint: 'Pick a peer, type a task, dispatch. Or type @name in chat.',
         capsuleTask: 'Task to send to the peer agent',
+        capsuleBar: 'Team', tasks: 'tasks',
+        teamTitle: 'Smart team', teamHint: 'Roles are local notes on this host; not synced across nodes.',
+        teamRole: 'Role', teamRolePlaceholder: 'e.g. Windows build host',
+        teamDesc: 'Responsibility', teamDescPlaceholder: 'What this member is good at',
+        teamSet: 'Set', teamClear: 'Clear', teamNoRole: 'No role', teamOffline: 'offline',
+        teamTasksTitle: 'Task board', teamTasksEmpty: 'No tasks yet.',
+        teamFilterRole: 'Role', teamFilterStatus: 'Status',
+        teamStatusRunning: 'Running', teamStatusOk: 'Done', teamStatusFailed: 'Failed',
+        teamSaved: 'Role saved',
         tabSettings: 'Settings', settingsHint: 'Only required fields are listed. Auto-detected values need no entry.',
         // 联机规则：折叠头只放短标题，正文用三类清单（标签字段也有同款徽章）。
         settingsRulesTitle: 'Linking rules',
@@ -94,6 +104,15 @@ window.__ModuleLoader__.load({
         capsuleOpen: '联邦节点 — 点击查看并派活',
         capsuleTitle: '在线节点', capsuleHint: '选节点、填任务、派活；也可在会话里输入 @节点名 派活。',
         capsuleTask: '发给对端 agent 的任务',
+        capsuleBar: '团队', tasks: '任务',
+        teamTitle: '智能团队', teamHint: '角色与职责是【本机设置】，不跨节点同步。',
+        teamRole: '角色', teamRolePlaceholder: '如 Windows 构建机',
+        teamDesc: '职责', teamDescPlaceholder: '擅长什么 / 负责什么',
+        teamSet: '设置', teamClear: '清除', teamNoRole: '未设角色', teamOffline: '离线',
+        teamTasksTitle: '任务板', teamTasksEmpty: '暂无任务。',
+        teamFilterRole: '按角色', teamFilterStatus: '按状态',
+        teamStatusRunning: '在途', teamStatusOk: '完成', teamStatusFailed: '失败',
+        teamSaved: '角色已保存',
         tabSettings: '设置', settingsHint: '只列出必要的项；能自动获取的无需填写。',
         // 联机规则：折叠头只放短标题，正文用三类清单（标签字段也有同款徽章）。
         settingsRulesTitle: '联机规则',
@@ -216,16 +235,44 @@ window.__ModuleLoader__.load({
         // Git 平台下拉 + 令牌粘贴框并排（前下拉、后输入框）
         '.dsh-fed-gitrow{display:flex;gap:8px;align-items:flex-end;margin-bottom:7px;}',
         '.dsh-fed-gitrow>*{flex:1;min-width:0;}',
-        // 状态胶囊：输入框工具行内联小徽标（模型选择器之前），只占位一行高、不抢点击。
-        '.dsh-fed-capwrap{position:relative;display:inline-flex;}',
-        '.dsh-fed-capsule{display:inline-flex;align-items:center;gap:4px;',
-        'user-select:none;white-space:nowrap;font-size:12px;cursor:pointer;',
-        'color:var(--dsw-alias-label-secondary);background:transparent;border:none;padding:0;}',
-        '.dsh-fed-capsule:hover{color:var(--dsw-alias-label-primary);}',
+        // 状态胶囊：输入框工具行 + 输入框下方状态条统一胶囊样式（圆角 999px、带底色描边）。
+        '.dsh-fed-capwrap{position:relative;display:inline-flex;align-items:center;}',
+        '.dsh-fed-capsule{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;',
+        'height:22px;padding:1px 10px;user-select:none;white-space:nowrap;font-size:11px;cursor:pointer;',
+        'color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);',
+        'border:1px solid var(--dsw-alias-border-l1);border-radius:999px;}',
+        '.dsh-fed-capsule:hover,.dsh-fed-capsule[aria-expanded="true"]{',
+        'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);}',
+        '.dsh-fed-capsule-bar{padding:1px 11px;}',
         '.dsh-fed-capsule-count{font-variant-numeric:tabular-nums;}',
-        // 输入框下方状态条上的原版本胶囊：带底色边框的完整样式。
-        '.dsh-fed-capsule-bar{gap:6px;padding:3px 9px;',
-        'background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;}',
+        '.dsh-fed-capsule-sep{color:var(--dsw-alias-label-secondary);}',
+        // 智能团队可视化卡片 + 任务板（设置页）。
+        '.dsh-fed-team{margin-top:9px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);',
+        'border-radius:9px;background:var(--dsw-alias-bg-layer-1);}',
+        '.dsh-fed-team-h{display:flex;align-items:center;gap:6px;font-weight:600;font-size:12px;',
+        'color:var(--dsw-alias-label-primary);}',
+        '.dsh-fed-team-hint{font-size:10px;color:var(--dsw-alias-label-secondary);margin:2px 0 7px;}',
+        '.dsh-fed-team-members{display:flex;flex-wrap:wrap;gap:6px;}',
+        '.dsh-fed-team-card{flex:1 1 210px;min-width:0;padding:7px 8px;border:1px solid var(--dsw-alias-border-l1);',
+        'border-radius:8px;font-size:11px;color:var(--dsw-alias-label-primary);}',
+        '.dsh-fed-team-id{font-weight:600;word-break:break-all;}',
+        '.dsh-fed-role-badge{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;',
+        'margin-left:4px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);}',
+        '.dsh-fed-team-row{display:flex;gap:5px;margin-top:5px;align-items:center;}',
+        '.dsh-fed-team-in{flex:1;min-width:0;padding:4px 6px;font:inherit;font-size:11px;',
+        'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);',
+        'border:1px solid var(--dsw-alias-border-l1);border-radius:6px;}',
+        '.dsh-fed-team-btn{padding:3px 7px;font:inherit;font-size:11px;cursor:pointer;',
+        'color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);',
+        'border:1px solid var(--dsw-alias-border-l1);border-radius:6px;}',
+        '.dsh-fed-team-filters{display:flex;gap:6px;margin:8px 0 4px;}',
+        '.dsh-fed-team-task{display:flex;gap:6px;align-items:baseline;padding:5px 0;font-size:11px;',
+        'border-top:1px solid var(--dsw-alias-border-l1);}',
+        '.dsh-fed-team-task-main{flex:1;min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word;}',
+        '.dsh-fed-team-status{padding:1px 6px;border-radius:999px;font-size:10px;white-space:nowrap;',
+        'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);}',
+        '.dsh-fed-team-status[data-status="ok"]{color:var(--dsw-alias-state-success-primary);}',
+        '.dsh-fed-team-status[data-status="failed"]{color:var(--dsw-alias-state-error-primary);}',
         // 点击胶囊展开的浮层：列节点 + 快速派活，定位在工具行下方，避免撑破输入框。
         '.dsh-fed-pop{position:absolute;top:calc(100% + 6px);left:0;z-index:60;width:300px;',
         'padding:10px;box-sizing:border-box;max-height:420px;overflow:auto;',
@@ -305,6 +352,14 @@ window.__ModuleLoader__.load({
           })
         return res.json()
       }
+      const apiJSON = async (path, method, body) => {
+        const res = await fetch(path, {
+          method: method || 'GET',
+          headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        })
+        return res.json()
+      }
 
       // 用途说明小字：每个可设置项一行，跟在 label 后面。
       const hintEl = text => h('div', { className: 'dsh-fed-muted', style: { margin: '2px 0 4px' } }, text)
@@ -326,6 +381,13 @@ window.__ModuleLoader__.load({
         const [localeId, setLocaleId] = useState(() => readLocaleId(locale))
         const [peers, setPeers] = useState([])
         const [available, setAvailable] = useState(false)
+        const [teamMembers, setTeamMembers] = useState([])
+        const [teamTasks, setTeamTasks] = useState([])
+        const [roleDrafts, setRoleDrafts] = useState({})
+        const [descDrafts, setDescDrafts] = useState({})
+        const [teamFilterRole, setTeamFilterRole] = useState('')
+        const [teamFilterStatus, setTeamFilterStatus] = useState('')
+        const [teamOut, setTeamOut] = useState(null)
         const [cfg, setCfg] = useState(null)          // { editable, secrets, auto, writable }
         const [cfgDraft, setCfgDraft] = useState({})  // 可编辑字段草稿
         const [cfgSecrets, setCfgSecrets] = useState({}) // 密钥草稿（空=维持原值）
@@ -355,6 +417,55 @@ window.__ModuleLoader__.load({
           const id = setInterval(refresh, 5000)
           return () => clearInterval(id)
         }, [refresh])
+        // 智能团队可视化：成员角色画像 + 任务板（在途 + 后台已完成），5s 轮询。
+        const refreshTeam = useCallback(async () => {
+          try {
+            const d = await apiJSON('/federation/team')
+            if (Array.isArray(d?.members)) {
+              setTeamMembers(d.members)
+              setRoleDrafts(prev => {
+                const next = { ...prev }
+                for (const m of d.members) if (next[m.id] === undefined) next[m.id] = m.role || ''
+                return next
+              })
+              setDescDrafts(prev => {
+                const next = { ...prev }
+                for (const m of d.members) if (next[m.id] === undefined) next[m.id] = m.description || ''
+                return next
+              })
+            }
+          } catch { setTeamMembers([]) }
+          try {
+            const q = new URLSearchParams()
+            if (teamFilterRole) q.set('role', teamFilterRole)
+            if (teamFilterStatus) q.set('status', teamFilterStatus)
+            const d = await apiJSON(`/federation/tasks${q.size ? `?${q}` : ''}`)
+            setTeamTasks(Array.isArray(d?.tasks) ? d.tasks : [])
+          } catch { setTeamTasks([]) }
+        }, [teamFilterRole, teamFilterStatus])
+        useEffect(() => {
+          refreshTeam()
+          const id = setInterval(refreshTeam, 5000)
+          return () => clearInterval(id)
+        }, [refreshTeam])
+        const saveTeamRole = async id => {
+          try {
+            const d = await apiJSON('/federation/team', 'POST', {
+              id, role: roleDrafts[id] ?? '', description: descDrafts[id] ?? '',
+            })
+            setTeamOut(d?.ok ? { ok: true, text: t.teamSaved } : { ok: false, text: d?.code || 'failed' })
+            await Promise.all([refreshTeam(), refresh()])
+          } catch (e) { setTeamOut({ ok: false, text: String(e?.message ?? 'failed') }) }
+        }
+        const clearTeamRole = async id => {
+          try {
+            const d = await apiJSON('/federation/team', 'DELETE', { id })
+            setTeamOut(d?.ok ? { ok: true, text: t.teamSaved } : { ok: false, text: d?.code || 'failed' })
+            setRoleDrafts(prev => ({ ...prev, [id]: '' }))
+            setDescDrafts(prev => ({ ...prev, [id]: '' }))
+            await Promise.all([refreshTeam(), refresh()])
+          } catch (e) { setTeamOut({ ok: false, text: String(e?.message ?? 'failed') }) }
+        }
         // 设置面板：拉取可编辑字段 + 自动获取来源（密钥不回明文）。
         const refreshConfig = useCallback(async () => {
           try {
@@ -469,6 +580,76 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dsh-fed-dot', 'data-state': state, 'aria-hidden': 'true' }),
             h('span', { className: 'dsh-fed-hero-name' }, t.label),
             h('span', { className: 'dsh-fed-hero-meta' }, status)),
+          // 智能团队可视化：成员角色画像（本机设置）+ 任务板（在途 + 已完成）。
+          h('div', { className: 'dsh-fed-team' },
+            h('div', { className: 'dsh-fed-team-h' },
+              h('span', { className: 'dsh-fed-dot', 'data-state': state, 'aria-hidden': 'true' }),
+              t.teamTitle),
+            h('div', { className: 'dsh-fed-team-hint' }, t.teamHint),
+            teamMembers.length === 0
+              ? h('div', { className: 'dsh-fed-muted' }, t.noPeers)
+              : h('div', { className: 'dsh-fed-team-members' }, teamMembers.map(m =>
+                h('div', { key: m.id, className: 'dsh-fed-team-card' },
+                  h('div', null,
+                    h('span', { className: 'dsh-fed-dot', 'data-state': m.online ? 'success' : 'idle', 'aria-hidden': 'true' }),
+                    h('span', { className: 'dsh-fed-team-id' }, m.id),
+                    m.role
+                      ? h('span', { className: 'dsh-fed-role-badge' }, m.role)
+                      : h('span', { className: 'dsh-fed-muted' }, ` · ${t.teamNoRole}`),
+                    !m.online ? h('span', { className: 'dsh-fed-muted' }, ` (${t.teamOffline})`) : null),
+                  m.description ? h('div', { className: 'dsh-fed-muted' }, m.description) : null,
+                  h('div', { className: 'dsh-fed-team-row' },
+                    h('input', {
+                      className: 'dsh-fed-team-in', value: roleDrafts[m.id] ?? '',
+                      placeholder: t.teamRolePlaceholder, 'aria-label': `${m.id} ${t.teamRole}`,
+                      onChange: e => setRoleDrafts(prev => ({ ...prev, [m.id]: e.target.value })),
+                    }),
+                    h('button', {
+                      type: 'button', className: 'dsh-fed-team-btn',
+                      disabled: !(roleDrafts[m.id] ?? '').trim() && !(descDrafts[m.id] ?? '').trim(),
+                      onClick: () => saveTeamRole(m.id),
+                    }, t.teamSet),
+                    h('button', {
+                      type: 'button', className: 'dsh-fed-team-btn',
+                      disabled: !m.role && !m.description,
+                      onClick: () => clearTeamRole(m.id),
+                    }, t.teamClear)),
+                  h('div', { className: 'dsh-fed-team-row' },
+                    h('input', {
+                      className: 'dsh-fed-team-in', value: descDrafts[m.id] ?? '',
+                      placeholder: t.teamDescPlaceholder, 'aria-label': `${m.id} ${t.teamDesc}`,
+                      onChange: e => setDescDrafts(prev => ({ ...prev, [m.id]: e.target.value })),
+                    }))))),
+            h('div', { className: 'dsh-fed-team-h', style: { marginTop: 9 } }, t.teamTasksTitle),
+            h('div', { className: 'dsh-fed-team-filters' },
+              h('select', {
+                className: 'dsh-fed-team-in', value: teamFilterRole, 'aria-label': t.teamFilterRole,
+                onChange: e => setTeamFilterRole(e.target.value),
+              },
+                h('option', { value: '' }, t.teamFilterRole),
+                [...new Set(teamMembers.map(m => m.role).filter(Boolean))].map(role =>
+                  h('option', { key: role, value: role }, role))),
+              h('select', {
+                className: 'dsh-fed-team-in', value: teamFilterStatus, 'aria-label': t.teamFilterStatus,
+                onChange: e => setTeamFilterStatus(e.target.value),
+              },
+                h('option', { value: '' }, t.teamFilterStatus),
+                h('option', { value: 'running' }, t.teamStatusRunning),
+                h('option', { value: 'ok' }, t.teamStatusOk),
+                h('option', { value: 'failed' }, t.teamStatusFailed))),
+            teamTasks.length === 0
+              ? h('div', { className: 'dsh-fed-muted' }, t.teamTasksEmpty)
+              : h('div', null, teamTasks.map(task =>
+                h('div', { key: task.callId, className: 'dsh-fed-team-task' },
+                  h('span', {
+                    className: 'dsh-fed-team-status', 'data-status': task.status,
+                  }, task.status === 'ok' ? t.teamStatusOk : (task.status === 'failed' ? t.teamStatusFailed : t.teamStatusRunning)),
+                  h('span', { className: 'dsh-fed-team-task-main' },
+                    `${task.peer || ''}${task.role ? ` (${task.role})` : ''} · ${String(task.text || '').slice(0, 120)}`),
+                  h('span', { className: 'dsh-fed-muted' }, task.startedAt || '')))),
+            teamOut ? h('div', {
+              className: 'dsh-fed-muted', 'data-ok': teamOut.ok ? '1' : '0', style: { marginTop: 5 },
+            }, teamOut.text) : null),
           // 面板只保留设置页：派活/房间/文件已移到会话页（@派活 + 工具），此处不再铺开。
           h('div', null,
             h('div', { className: 'dsh-fed-muted' }, t.settingsCompact),
@@ -740,6 +921,7 @@ window.__ModuleLoader__.load({
       function StatusCapsule() {
         const [localeId, setLocaleId] = useState(() => readLocaleId(locale))
         const [peers, setPeers] = useState([])
+        const [tasks, setTasks] = useState([])
         const [available, setAvailable] = useState(false)
         const [open, setOpen] = useState(false)
         const [target, setTarget] = useState('')
@@ -761,6 +943,10 @@ window.__ModuleLoader__.load({
               setPeers(Array.isArray(d.peers) ? d.peers : [])
               setTarget(cur => (cur && d.peers?.some(p => p.id === cur)) ? cur : (d.peers?.[0]?.id ?? ''))
             } catch { if (alive) { setAvailable(false); setPeers([]) } }
+            try {
+              const d = await fetch('/federation/tasks', { headers: { Accept: 'application/json' } }).then(r => r.json())
+              if (alive) setTasks(Array.isArray(d?.tasks) ? d.tasks : [])
+            } catch { if (alive) setTasks([]) }
           }
           refresh()
           const id = setInterval(refresh, 5000)
@@ -785,8 +971,15 @@ window.__ModuleLoader__.load({
           },
             h('span', { className: 'dsh-fed-dot', 'data-state': state, 'aria-hidden': 'true' }),
             variant === 'bar'
-              ? h('span', { className: 'dsh-fed-capsule-label' }, `${t.label} · ${peers.length} ${t.peers}`)
-              : h('span', { className: 'dsh-fed-capsule-count' }, String(peers.length))),
+              ? h('span', null,
+                `${t.capsuleBar} · ${peers.length}`,
+                h('span', { className: 'dsh-fed-capsule-sep' }, ' · '),
+                h('span', { className: 'dsh-fed-capsule-count' }, String(tasks.length)))
+              : h('span', null,
+                h('span', { className: 'dsh-fed-capsule-count' }, String(peers.length)),
+                tasks.length
+                  ? h('span', { className: 'dsh-fed-capsule-sep' }, ` · ${tasks.length}`)
+                  : null)),
           open && h('div', { className: 'dsh-fed-pop' },
             h('div', { className: 'dsh-fed-pop-h' }, t.capsuleTitle),
             peers.length === 0
@@ -798,6 +991,7 @@ window.__ModuleLoader__.load({
                 },
                   h('span', { className: 'dsh-fed-dot', 'data-state': p.online ? 'success' : 'idle' }),
                   h('span', null, p.name || p.id),
+                  p.role ? h('span', { className: 'dsh-fed-role-badge' }, p.role) : null,
                   h('span', { className: 'dsh-fed-muted', style: { marginLeft: 'auto' } },
                     (p.capabilities || []).map(c => capLabel(c, t)).join(', '))))),
             h('div', { className: 'dsh-fed-muted', style: { marginTop: 6 } }, t.capsuleHint),
@@ -816,7 +1010,14 @@ window.__ModuleLoader__.load({
             }, [
               `${result.ok ? t.ok : t.fail}: ${result.text}`,
               result.receipt ? h('div', { className: 'dsh-fed-muted' }, result.receipt) : null,
-            ])))
+            ]),
+            h('div', { className: 'dsh-fed-team-h', style: { marginTop: 8 } }, t.teamTasksTitle),
+            tasks.slice(0, 5).map(task =>
+              h('div', { key: task.callId, className: 'dsh-fed-team-task' },
+                h('span', { className: 'dsh-fed-team-status', 'data-status': task.status },
+                  task.status === 'ok' ? t.teamStatusOk : (task.status === 'failed' ? t.teamStatusFailed : t.teamStatusRunning)),
+                h('span', { className: 'dsh-fed-team-task-main' },
+                  `${task.peer || ''}${task.role ? ` (${task.role})` : ''} · ${String(task.text || '').slice(0, 80)}`)))))
       }
       return StatusCapsule
     }

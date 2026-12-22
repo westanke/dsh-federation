@@ -145,8 +145,13 @@ async function testRest() {
     peerId: 'B', name: 'B', listenPort: 39152, listenHost: '127.0.0.1', transportMode: 'direct', allowedPeers: ['A'],
     dialHost: '127.0.0.1', dialPort: 39151,
   })
-  await sleep(250)
   const routesA = tracesA.routes; const routesB = tracesB.routes
+  // 等 A/B 经 TCP 握手互认（固定 250ms 在负载下会偶发 peer-not-found）。
+  for (let i = 0; i < 30; i++) {
+    const p = await call(routesA, '/federation/peers')
+    if (p.peers?.some(x => x.id === 'B')) break
+    await sleep(100)
+  }
   try {
     const before = await call(routesA, '/federation/model')
     assert.equal(before.model, null)
