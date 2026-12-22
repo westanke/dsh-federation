@@ -5,8 +5,11 @@
  * 用法: node test/background-dispatch.mjs
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import path from 'node:path'
 import { apply } from '../index.js'
 
+const RESULT_DIR = mkdtempSync(path.resolve('.fed-results-'))
 const tools = new Map()
 const disposers = []
 const ctx = {
@@ -25,7 +28,7 @@ const ctx = {
   agentLoop: { async create(id) { return { id, followup() {}, async whenIdle() {}, abort() {} } } },
   webServer: { register() { return () => {} } },
 }
-apply(ctx, { peerId: 'SELF', transportMode: 'direct', listenPort: 43933 })
+apply(ctx, { peerId: 'SELF', transportMode: 'direct', listenPort: 43933, resultStoreDir: RESULT_DIR })
 const dispatch = tools.get('federation_dispatch')
 const result = tools.get('federation_result')
 assert.ok(dispatch && result, '两个工具都应注册')
@@ -52,11 +55,22 @@ try {
   }
   assert.equal(found.results.length, 1, '后台结果应写入结果表')
   assert.equal(found.results[0].callId, bg.callId, 'callId 应对应同一次派活')
-  assert.equal(found.results[0].status, 'failed')
-  assert.equal(found.results[0].code, 'peer-not-found')
+  assert.equal(found.results[0].status, 'peer-offline', '离线目标应标记 peer-offline 提示而非终态 failed')
+  assert.equal(found.results[0].code, 'peer-not-found', '固定码保持 peer-not-found 不变')
   assert.match(found.results[0].startedAt, /^\d{4}-\d{2}-\d{2}T/, '结果应带绝对时间')
   const rendered = result.output.render({}, found)[0].text
   assert.ok(rendered.includes('完成于'), 'render 应显示完成时间')
+
+  // 2b. 回归：结果落盘，resultPath 指向完整 JSON，fullText 返回全文
+  assert.ok(found.results[0].resultPath, '每项应带 resultPath')
+  const persisted = path.join(RESULT_DIR, `${bg.callId}.json`)
+  assert.ok(existsSync(persisted), '结果应落盘到 resultStoreDir')
+  const disk = JSON.parse(readFileSync(persisted, 'utf8'))
+  assert.equal(disk.callId, bg.callId, '落盘文件应含完整结果')
+  assert.equal(disk.code, 'peer-not-found')
+  const full = await result.execute({ callId: bg.callId, fullText: true })
+  assert.equal(full.results[0].fullText, true, 'fullText 应标记')
+  assert.equal(full.results[0].text, disk.text, 'fullText 应返回与落盘一致的完整 text')
 
   // 3. 省略 callId 时列出最近结果
   const recent = await result.execute({})
@@ -75,4 +89,5 @@ try {
   console.log('PASS background-dispatch：后台派活立即返回 + 结果回收 + 同步语义不变')
 } finally {
   for (const off of disposers.reverse()) { try { off?.() } catch { /* 清理容错 */ } }
+  rmSync(RESULT_DIR, { recursive: true, force: true })
 }

@@ -311,6 +311,8 @@ export class FileTransferService {
         const parsed = JSON.parse(raw)
         if (Array.isArray(parsed)) records = parsed
       } catch { /* 首次写入或 manifest 损坏：从空表开始 */ }
+      // 同名文件覆盖时旧记录先剔除，避免 manifest 累积导致 list 重复列出同一文件。
+      records = records.filter(r => safeFileName(r?.name) !== entry.name)
       records.unshift(entry)
       if (records.length > FILE_MANIFEST_MAX) records.length = FILE_MANIFEST_MAX
       await writeFile(this.manifestPath, JSON.stringify(records, null, 2))
@@ -329,13 +331,22 @@ export class FileTransferService {
       if (Array.isArray(parsed)) records = parsed
     } catch { return [] }
     const files = []
+    const byName = new Map() // 同名只保留 receivedAt 最新的一条（防 manifest 累积导致重复列出）
     for (const rec of records) {
       const name = safeFileName(rec?.name)
       if (!name) continue
+      const receivedAt = Number(rec.receivedAt) || 0
+      const prev = byName.get(name)
+      if (prev && prev.receivedAt >= receivedAt) continue
+      byName.set(name, { ...rec, receivedAt })
+    }
+    for (const [name, rec] of byName) {
+      const fullPath = path.join(this.dir, name)
       try {
-        const s = await stat(path.join(this.dir, name))
+        const s = await stat(fullPath)
         files.push({
           name, size: s.size,
+          path: fullPath, // 绝对路径，收件方无需 find 反查落地位置
           sha256: typeof rec.sha256 === 'string' ? rec.sha256 : null,
           from: typeof rec.from === 'string' ? rec.from : null,
           receivedAt: Number(rec.receivedAt) || 0,

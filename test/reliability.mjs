@@ -27,6 +27,19 @@ async function testInvokeTimeout() {
   results.timeoutCode = r.ok === false && r.code === 'timeout'
   results.timeoutFast = Date.now() - t0 < 1500
   await a.close(); await b.close()
+
+  // 单次 timeoutMs 覆盖全局：全局 3000ms，单次 1000ms 应更快收敛。
+  const hub2 = createLoopbackHub()
+  const a2 = mk('a2', hub2.transport('a2'), { invokeTimeoutMs: 3000 })
+  const b2 = mk('b2', hub2.transport('b2'), {
+    executor: { async run() { await wait(10000); return { ok: true, result: { text: 'late' } } } },
+  })
+  await a2.start(); await b2.start(); await wait(100)
+  const t1 = Date.now()
+  const r2 = await a2.invoke({ callId: 'timeout-percall', target: 'b2', capability: 'agent', timeoutMs: 1000 }, () => {})
+  results.perCallTimeout = r2.ok === false && r2.code === 'timeout'
+  results.perCallFaster = Date.now() - t1 < 2500 // 远小于全局 3000ms
+  await a2.close(); await b2.close()
 }
 
 async function testDedupBounded() {

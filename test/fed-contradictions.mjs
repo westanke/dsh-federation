@@ -100,6 +100,7 @@ const fed = { id: 'fed-123', header: { id: 'fed-123' } }
 const local = { id: 'local-123', header: { id: 'local-123' } }
 assert.equal(sections.get('federation-peers').text({ session: fed }), '')
 assert.equal(sections.get('federation-exec-guard').text({ session: fed }), FED_GUARD)
+assert.ok(FED_GUARD.includes('严格按任务描述的范围执行'), 'FED_GUARD 应含「不做 prompt 外副作用」软约束')
 assert.ok(sections.get('federation-peers').text({ session: local }).includes('Federated peers'))
 assert.equal(sections.get('federation-exec-guard').text({ session: local }), '')
 

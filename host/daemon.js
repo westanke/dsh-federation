@@ -287,10 +287,14 @@ export class FederationDaemon {
       this.taskProgress.delete(callId)
       resolve(value)
     }
+    // 单次超时覆盖：request.timeoutMs 合法时优先，否则用全局 invokeTimeoutMs。
+    const reqTimeout = Number(request.timeoutMs)
+    const timeoutMs = Number.isFinite(reqTimeout) && reqTimeout >= 1000 && reqTimeout <= 3600000
+      ? reqTimeout : this.invokeTimeoutMs
     const timer = setTimeout(() => {
       this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'inflight' })
       finish({ ok: false, code: 'timeout' })
-    }, this.invokeTimeoutMs)
+    }, timeoutMs)
     this.pending.set(callId, { target: request.target, emit, resolve: finish })
     this.taskProgress.set(callId, {
       direction: 'outbound', peer: request.target, capability: request.capability,

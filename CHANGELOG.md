@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25 (未发布)
+
+- **联邦使用问题改良**（2026-12-22 用户「开始修 issue，能发就发发不了不强求」）：按实际协作踩坑修 4 类。①**文件回传**：`file-transfer.list()` 每项带绝对路径 `path`、manifest 按 name 去重（同名只留最新），`federation_file` 工具 render 显示路径与收到时间、description 补默认落地目录；②**后台结果**：`asyncResults` 结算时按 callId 落盘 `var/federation-results/<callId>.json`（可配 `resultStoreDir`、callId 安全字符集防注入），`federation_result` 加 `fullText` 参数、每项带 `resultPath`、render 去 `slice(0,200)` 改摘要+路径，绕开 tool 输出截断；③**超时语义**：`daemon.dispatch` 支持单次 `request.timeoutMs`（1000–3600000ms）覆盖 90s 全局，`federation_dispatch` 加 `timeoutMs` 参数透传并剔除污染 agent 参数，timeout 标 `status:'timeout-pending'`、peer-not-found 标 `peer-offline`（固定码不变）、render 提示「勿直接重派」；④**FED_GUARD 软约束**：加「严格按任务范围执行、不做 prompt 外副作用」，`federation_status` 描述补「agent 结束≠文件已到，收件以 federation_file list 为准」。新增断言于 `test/file-transfer.mjs` / `test/background-dispatch.mjs` / `test/reliability.mjs` / `test/fed-contradictions.mjs`；`npm run check` 全绿（node --check + 46 套 e2e + npm pack --dry-run，77 处 PASS）。Gitee issue 未发：token 通过 `/user` 鉴权但 POST issues 返回 `project or enterprise`（缺 issues 写权限），按用户「不强求」写 4 份本地留档 `调查报告/issue-本地留档-*` 待补发。**等下个 release**。
+
 ## 0.0.24 (2026-12-22)
 
 - **npm 仓库映射对齐 GitHub**（2026-12-22 用户「改」）：`package.json` 的 `homepage` / `repository` / `bugs` 由 Gitee 改为 `https://github.com/westanke/dsh-federation`，让各插件市场按 npm 包元数据反查 GitHub 源码时能对上；Gitee 主仓与 AtomGit 备仓不变，README 与功能零改动。同步更正 0.0.23 发布状态。

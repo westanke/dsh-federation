@@ -32,6 +32,7 @@
     approvalTimeoutMs: 30000 # 待审批超时，超时按默认拒绝收敛（无人值守不挂起）
     invokeStoreDir: ''      # 派活历史：填目录=JSONL 落盘；留空=仅内存
     invokeMaxLines: 1000
+    resultStoreDir: ''      # 后台派活结果：填目录=按 callId 落盘 JSON；留空=默认 var/federation-results（重启可查、全文经 resultPath/read 取）
     auditLogDir: ''         # 安全审计：填目录=落盘；留空=禁用
     queueOffline: false     # true=目标离线时入队，上线自动 flush
     peerCapabilities: {}    # 例：{ peer-b: [agent, echo], peer-c: [] }
@@ -205,6 +206,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **后台派活 + 结果回收**（issue 本地留档，0.0.22，`test/background-dispatch.mjs`）：`federation_dispatch` 加 `wait?: boolean`，`wait:false` 立即返回 `{ok:true,status:'pending',callId}`；`invoke()` 后台结算后写入有界内存表 `asyncResults`（200 FIFO），新工具 `federation_result` 按 callId/最近列表取回；派活会话拒绝清单纳入 `federation_result`。
 - **团队成员管理与任务板**（issue 本地留档，0.0.23 未发布，`test/team-management.mjs` + `test/team-ui-api.mjs`）：`federation_team` 角色画像落盘 `var/federation-team.json`（可配 `teamStoreDir`，有界 64，不跨主机同步）；`federation-peers` 注入角色/职责；`federation_tasks` 合并 `daemon.statusSnapshot()` 在途与 `asyncResults` 已完成，按 callId/peer/role/status 过滤；两工具加入派活会话拒绝清单。面板顶部「智能团队」可视化成员卡（角色/职责编辑）+ 任务板；输入框工具行与输入框下方状态条统一 `border-radius:999px` 胶囊样式，胶囊浮层带角色徽章与任务板；本机管理面新增 `/federation/team` 与 `/federation/tasks`。
 - **全量**：`npm run check` 全绿、46 套 e2e 退出码 0（audit-fixes / background-dispatch / bugfix-regressions / capabilities / config-settings / context / conversation-tools / cwd-meta / e2e / encryption / enhancements / entry-slot / fallback-reason / fed-contradictions / fed-guard-prompt / file-transfer / git-rendezvous / goal-guard-degraded / hardening / idempotency / integration-new / iroh / iroh-download / iroh-fullmesh / loop-chain / loop-guard / member-environment / mesh / model-fallback / owner-from-token / package-consistency / panel-ux / peer-policy / permission / receipt-time / reconnect / reliability / rendezvous / retry-inflight / room-list / room-store / security-assertions / settings-ui / status / team-management / team-ui-api）。
+- **联邦使用问题改良（2026-12-22，未发布）**：按实际协作踩坑修 4 类。①文件回传：`file-transfer.list()` 每项带绝对路径 `path`、manifest 按 name 去重（同名只留最新），`federation_file` render 显示路径/收到时间；②后台结果：`asyncResults` 结算时按 callId 落盘 `var/federation-results/<callId>.json`（可配 `resultStoreDir`、callId 安全字符集防注入），`federation_result` 加 `fullText` 参数、每项带 `resultPath`、render 去 `slice(0,200)` 改摘要+路径；③超时语义：`daemon.dispatch` 支持单次 `request.timeoutMs`（1000–3600000ms）覆盖 90s 全局，`federation_dispatch` 加 `timeoutMs` 参数透传并剔除污染 agent 参数，timeout 标 `status:'timeout-pending'`、peer-not-found 标 `peer-offline`（code 固定码不变），render 提示「勿直接重派」；④FED_GUARD 加「严格按任务范围执行、不做 prompt 外副作用」软约束，`federation_status` 描述补「agent 结束≠文件已到」。新增断言于 `test/file-transfer.mjs` / `test/background-dispatch.mjs` / `test/reliability.mjs` / `test/fed-contradictions.mjs`。`npm run check` 全绿（46 套 e2e + pack 门禁，77 处 PASS）。issue 本地留档 4 份（Gitee POST 返回 project or enterprise、token 缺 issues 写权限，未发 Gitee）。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史

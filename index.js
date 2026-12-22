@@ -676,13 +676,26 @@ export function apply(ctx, config = {}) {
   }
 
   // 后台派活结果表（0.0.22）：wait:false 的 invoke Promise 在后台结算后写入，
-  // 有界 FIFO（200 条），供 federation_result 事后取回；不落盘、不回显路径。
+  // 有界 FIFO（200 条），供 federation_result 事后取回；不回显路径。
+  // 0.0.25：可选落盘到 resultStoreDir（默认 var/federation-results），进程重启可查、
+  // 长文本经 resultPath/read 取全文，绕开 tool 输出截断；留空则仅内存（保持旧行为）。
   const asyncResults = new Map()
   const ASYNC_RESULT_MAX = 200
+  const RESULT_FILE_RE = /^[A-Za-z0-9_-]{1,128}$/ // callId 安全字符集，防路径注入
+  const resultDir = typeof config.resultStoreDir === 'string' && config.resultStoreDir.trim()
+    ? path.resolve(config.resultStoreDir.trim())
+    : path.resolve('var/federation-results')
   const rememberAsyncResult = (callId, target, promise) => {
     const settle = value => {
-      asyncResults.set(callId, { ...value, callId, target, status: value?.ok ? 'ok' : 'failed' })
+      const row = { ...value, callId, target, status: value?.status || (value?.ok ? 'ok' : 'failed') }
+      asyncResults.set(callId, row)
       while (asyncResults.size > ASYNC_RESULT_MAX) asyncResults.delete(asyncResults.keys().next().value)
+      if (RESULT_FILE_RE.test(callId)) {
+        try {
+          mkdirSync(resultDir, { recursive: true })
+          writeFileSync(path.join(resultDir, `${callId}.json`), JSON.stringify(row, null, 2), 'utf8')
+        } catch { /* 落盘失败不影响主流程，内存表仍可取 */ }
+      }
     }
     promise.then(settle, err => settle({
       ok: false, code: 'runtime-error', text: String(err?.message ?? ''),
@@ -742,6 +755,11 @@ export function apply(ctx, config = {}) {
     const idempotencyKey = params && typeof params === 'object' && !Array.isArray(params)
       && typeof params.idempotencyKey === 'string' && params.idempotencyKey.trim()
       ? params.idempotencyKey.trim().slice(0, 128) : ''
+    // 单次超时覆盖：params.timeoutMs 合法则透传给 daemon.dispatch，不污染 agent 参数。
+    const perCallTimeout = params && typeof params === 'object' && !Array.isArray(params)
+      ? Number(params.timeoutMs) : NaN
+    const timeoutMs = Number.isFinite(perCallTimeout) && perCallTimeout >= 1000 && perCallTimeout <= 3600000
+      ? perCallTimeout : 0
     // 单次 params 显式给的 provider/model/effort 优先；否则注入当前运行时默认值。
     const mergedParams = (capability === 'agent' && params && typeof params === 'object' && !Array.isArray(params))
       ? {
@@ -754,10 +772,12 @@ export function apply(ctx, config = {}) {
             ? params.reasoningEffort : runtimeModel.reasoningEffort,
         }
       : params
+    if (mergedParams && typeof mergedParams === 'object') delete mergedParams.timeoutMs
     const resultP = daemon.invoke({
       callId, target, capability,
       ...(via.length ? { via } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
+      ...(timeoutMs ? { timeoutMs } : {}),
       ...(mergedParams === undefined ? {} : { params: mergedParams }),
     }, event => {
       if (event?.kind === 'chunk' && typeof event.text === 'string') {
@@ -767,6 +787,8 @@ export function apply(ctx, config = {}) {
     })
     const result = await resultP
     const endedAt = Date.now()
+    // timeout 语义：本地等待超时 ≠ 远端已停止。标记提示，避免被当成终态失败而重派。
+    if (!result.ok && result.code === 'timeout') result.timeoutPending = true
     const text = result.ok ? (result.result?.text ?? chunks.join('')) : ''
     invokeStore.append({
       callId, direction: 'outbound', target, capability,
@@ -786,6 +808,8 @@ export function apply(ctx, config = {}) {
     }
     if (!result.ok) return {
       ok: false, code: result.code, callId,
+      ...(result.timeoutPending ? { status: 'timeout-pending' }
+        : result.code === 'peer-not-found' ? { status: 'peer-offline' } : {}),
       ...timeFields,
       ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
     }
@@ -875,7 +899,7 @@ export function apply(ctx, config = {}) {
     if (typeof scope.tools?.register === 'function') {
       offs.push(scope.tools.register({
         name: 'federation_dispatch',
-        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result.',
+        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result. For long tasks prefer wait:false; if waiting, set timeoutMs above the default 90000.',
         parameters: {
           type: 'object',
           properties: {
@@ -883,6 +907,7 @@ export function apply(ctx, config = {}) {
             prompt: { type: 'string', description: 'The task to send to the remote agent.' },
             idempotencyKey: { type: 'string', description: 'Optional stable key for retry dedup; the same key reuses the previous result instead of re-executing the task.' },
             wait: { type: 'boolean', description: 'Default true: wait for the peer result. false: return immediately with callId and read the result later via federation_result.' },
+            timeoutMs: { type: 'number', description: 'Optional per-call wait timeout in ms (1000-3600000); overrides the global default 90000 for this dispatch only.' },
           },
           required: ['target', 'prompt'],
           additionalProperties: false,
@@ -910,7 +935,11 @@ export function apply(ctx, config = {}) {
             type: 'text',
             text: value?.ok
               ? `${String(value.text ?? 'dispatched')}\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
-              : `dispatch failed: ${value?.code ?? 'unknown'}${value?.startedAtText || value?.endedAtText
+              : `${value?.status === 'timeout-pending'
+                ? 'dispatch timeout-pending: 本地等待超时，远端可能仍在运行；结果可经 federation_file 回传或稍后 federation_result 查询，勿直接重派'
+                : value?.status === 'peer-offline'
+                  ? 'dispatch peer-offline: 目标当前不在线，任务可能仍在途/排队；稍后可用 federation_result 查询，勿直接重派'
+                  : `dispatch failed: ${value?.code ?? 'unknown'}`}${value?.startedAtText || value?.endedAtText
                 ? `\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
                 : ''}`,
           }],
@@ -935,6 +964,7 @@ export function apply(ctx, config = {}) {
           const idemKey = typeof args?.idempotencyKey === 'string'
             ? args.idempotencyKey.trim().slice(0, 128) : ''
           if (idemKey) params.idempotencyKey = idemKey
+          if (Number.isFinite(Number(args?.timeoutMs))) params.timeoutMs = Number(args.timeoutMs)
           if (runtimeModel.provider) params.provider = runtimeModel.provider
           if (runtimeModel.model) params.model = runtimeModel.model
           if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
@@ -956,17 +986,18 @@ export function apply(ctx, config = {}) {
           }
           return res.ok
             ? { ok: true, text: String(res.text ?? ''), ...timeFields }
-            : { ok: false, code: res.code ?? 'runtime-error', ...timeFields }
+            : { ok: false, code: res.code ?? 'runtime-error', ...(res.status ? { status: res.status } : {}), ...timeFields }
         },
       }))
       // 后台派活结果回收：wait:false 的 dispatch 完成后从有界内存表取回，不影响同步派活。
       offs.push(scope.tools.register({
         name: 'federation_result',
-        description: 'Read the final result of a background federation dispatch (wait:false), by callId or the most recent results. Results are kept in a bounded in-memory table for this host process.',
+        description: 'Read the final result of a background federation dispatch (wait:false), by callId or the most recent results. Results are kept in a bounded in-memory table for this host process and optionally persisted under var/federation-results (use resultPath/read for full text).',
         parameters: {
           type: 'object',
           properties: {
             callId: { type: 'string', description: 'Optional: read this dispatch callId; omit to list the most recent results.' },
+            fullText: { type: 'boolean', description: 'Optional: with a callId, return the complete result text in one entry (avoids truncated snippets).' },
           },
           additionalProperties: false,
         },
@@ -983,17 +1014,26 @@ export function apply(ctx, config = {}) {
             type: 'text',
             text: value?.ok
               ? (value.results?.length
-                ? value.results.map(r => `- ${r.callId} [${r.status}] ${r.code ?? ''} ${String(r.text ?? '').slice(0, 200)} · 完成于 ${r.endedAtText || r.endedAt || '?'}`).join('\n')
+                ? value.results.map(r => {
+                  const full = String(r.text ?? '')
+                  const snippet = full.length > 200 ? `${full.slice(0, 200)}…(${full.length} 字，全文见 resultPath)` : full
+                  return `- ${r.callId} [${r.status}] ${r.code ?? ''} ${r.fullText ? full : snippet} · 完成于 ${r.endedAtText || r.endedAt || '?'}${r.resultPath ? ` · ${r.resultPath}` : ''}`
+                }).join('\n')
                 : '(暂无后台派活结果)')
               : `result failed: ${value?.code ?? 'unknown'}`,
           }],
         },
         async execute(args) {
           const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
+          const fullText = args?.fullText === true
           const results = callId
             ? (asyncResults.has(callId) ? [asyncResults.get(callId)] : [])
             : [...asyncResults.values()].slice(-20).reverse()
-          return { ok: true, results }
+          const decorated = results.map(r => {
+            const resultPath = RESULT_FILE_RE.test(r?.callId || '') ? path.join(resultDir, `${r.callId}.json`) : ''
+            return { ...r, resultPath, fullText: fullText && !!callId }
+          })
+          return { ok: true, results: decorated }
         },
       }))
       // 团队成员管理：角色/职责是本机视角的成员画像，落盘工作区，供派活决策使用。
@@ -1087,7 +1127,7 @@ export function apply(ctx, config = {}) {
       // 会话进度主动查询：daemon 层 pull 帧，对端 daemon 直接答，不依赖对端 agent 回话。
       offs.push(scope.tools.register({
         name: 'federation_status',
-        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Use the exact peer id of an online peer.',
+        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Use the exact peer id of an online peer. Note: status only reflects in-flight agent tasks — an agent that finished does NOT mean its files have landed; confirm received files with federation_file list.',
         parameters: {
           type: 'object',
           properties: {
@@ -1206,7 +1246,7 @@ export function apply(ctx, config = {}) {
       // 复用外层 isFileSendAllowed 路径白名单 + fileTransfer 的体积上限/文件名安全，失败不回显路径。
       offs.push(scope.tools.register({
         name: 'federation_file',
-        description: 'Send a local file to a federated peer, list received files, or remove a received file. Local send path must be inside the workspace/cwd; received files land in the configured file transfer directory. (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
+        description: 'Send a local file to a federated peer, list received files, or remove a received file. Local send path must be inside the workspace/cwd; received files land in the configured file transfer directory (default: "federation-files" under the DSH home; list returns the absolute path of each file). (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
         parameters: {
           type: 'object',
           properties: {
@@ -1235,7 +1275,7 @@ export function apply(ctx, config = {}) {
             text: value?.ok
               ? (Array.isArray(value.files)
                 ? (value.files.length
-                  ? value.files.map(f => `- ${f.name} · ${Math.round((f.size || 0) / 1024)}KB · ${f.from || '?'}`).join('\n')
+                  ? value.files.map(f => `- ${f.name} · ${Math.round((f.size || 0) / 1024)}KB · from ${f.from || '?'}${f.path ? ` · ${f.path}` : ''}${f.receivedAt ? ` · 收到于 ${new Date(f.receivedAt).toLocaleString()}` : ''}`).join('\n')
                   : '(暂无收到的文件)')
                 : `已发送 ${value.name || ''}${value.size ? ` (${Math.round(value.size / 1024)}KB)` : ''}`)
               : `file failed: ${value?.code ?? 'unknown'}`,

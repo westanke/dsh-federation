@@ -177,6 +177,16 @@ async function testEndToEnd() {
     assert.equal(listed.files.length, 1)
     assert.equal(listed.files[0].sha256, sha(content))
     assert.equal(listed.files[0].from, 'A')
+    // 回归：list 返回绝对路径，收件方无需 find 反查落地位置。
+    assert.equal(listed.files[0].path, path.join(dirB, path.basename(src)))
+    assert.ok(listed.files[0].receivedAt > 0, '应带 receivedAt')
+
+    // 回归：同名文件重复发送，list 只列一条（manifest 同名去重）。
+    await call(tracesA.routes, '/federation/file/send', { target: 'B', path: src })
+    await sleep(60)
+    const listed2 = await call(tracesB.routes, '/federation/file/list')
+    assert.equal(listed2.files.length, 1, '同名重复发送后 list 仍只一条')
+    assert.ok(listed2.files[0].receivedAt >= listed.files[0].receivedAt, '应保留最新一条')
 
     const received = await readFile(path.join(dirB, path.basename(src)))
     assert.deepEqual(received, content, '接收端字节应与源文件一致')
