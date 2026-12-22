@@ -899,7 +899,7 @@ export function apply(ctx, config = {}) {
     if (typeof scope.tools?.register === 'function') {
       offs.push(scope.tools.register({
         name: 'federation_dispatch',
-        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result. For long tasks prefer wait:false; if waiting, set timeoutMs above the default 90000.',
+        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result. For long tasks (download/install/build) ALWAYS prefer wait:false and poll federation_status for progress — do not block with wait:true beyond the default 90000ms. Before dispatching, check the target\'s current state (federation_team / federation_status) to avoid duplicate upgrades or installs. Do not dispatch several tasks to the same target concurrently: a new task can replace/dispose an in-flight session on the peer — wait for the previous result or cancel it first.',
         parameters: {
           type: 'object',
           properties: {
@@ -1246,13 +1246,13 @@ export function apply(ctx, config = {}) {
       // 复用外层 isFileSendAllowed 路径白名单 + fileTransfer 的体积上限/文件名安全，失败不回显路径。
       offs.push(scope.tools.register({
         name: 'federation_file',
-        description: 'Send a local file to a federated peer, list received files, or remove a received file. Local send path must be inside the workspace/cwd; received files land in the configured file transfer directory (default: "federation-files" under the DSH home; list returns the absolute path of each file). (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
+        description: 'Send a local file to a federated peer, list received files, or remove a received file. IMPORTANT: for action=send, the file must already live inside one of these allowed roots — the session working directory (cwd), the configured default working directory, or the file-transfer receive directory. Paths outside them (e.g. Downloads, Desktop) are rejected with invalid-params even when absolute: copy the file into the working directory first, then send. Received files land in the file-transfer directory (default "federation-files" under the DSH home); list returns the absolute path of each file. (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
         parameters: {
           type: 'object',
           properties: {
             action: { type: 'string', enum: ['send', 'list', 'remove'], description: 'send = send a local file; list = received files; remove = delete a received file.' },
             target: { type: 'string', description: 'Peer id (required for send).' },
-            path: { type: 'string', description: 'Local file path to send (required for send); must be inside an allowed root.' },
+            path: { type: 'string', description: 'Local file path to send (required for send). MUST be inside an allowed root (cwd / configured default directory / file-transfer dir); absolute paths outside these roots such as Downloads are rejected — copy into cwd first.' },
             name: { type: 'string', description: 'Optional display name for send, or file name for remove.' },
           },
           required: ['action'],
