@@ -14,3 +14,5 @@ artifacts/
 
 __pycache__/
 *.pyc
+
+.fed-results-*/

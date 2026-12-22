@@ -63,12 +63,20 @@ export function collectEnvironment(options = {}) {
   const tools = options.tools !== undefined
     ? options.tools
     : detectTools(options.toolNames ?? DEFAULT_TOOLS, options)
+  // 版本画像与派活会话工具边界（#6/#1）：只含版本号与工具名，不含路径/IP/令牌。
+  // 插件侧不独立猜测内核最终工具集，只报明确被 FED_DENIED_TOOLS 硬禁的工具名。
   return compact({
     os: platform,
     arch,
     release,
     language,
     runtime,
+    ...(options.dshVersion ? { dshVersion: String(options.dshVersion).slice(0, 64) } : {}),
+    ...(options.pluginVersion ? { pluginVersion: String(options.pluginVersion).slice(0, 64) } : {}),
+    ...(options.permissionMode ? { permissionMode: String(options.permissionMode).slice(0, 32) } : {}),
+    ...(Array.isArray(options.fedDeniedTools) && options.fedDeniedTools.length
+      ? { fedDeniedTools: options.fedDeniedTools.filter(t => typeof t === 'string' && /^[a-z0-9_-]{1,64}$/i.test(t)).slice(0, 64) }
+      : {}),
     ...(Array.isArray(tools) && tools.length ? { tools } : {}),
     ...(hostname ? { hostname } : {}),
   })

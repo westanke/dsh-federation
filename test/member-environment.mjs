@@ -19,12 +19,18 @@ const read = rel => readFileSync(join(root, rel), 'utf8')
 const env = collectEnvironment({
   platform: 'linux', arch: 'x64', release: '6.1', language: 'zh_CN',
   node: '22.0.0', tools: ['adb', 'hdc'],
+  dshVersion: '0.3.0-rc.3', pluginVersion: '0.0.25',
+  permissionMode: 'default', fedDeniedTools: ['create_goal', 'federation_dispatch'],
 })
 assert.equal(env.os, 'linux')
 assert.equal(env.arch, 'x64')
 assert.equal(env.language, 'zh_CN')
 assert.equal(env.runtime, 'node 22.0.0')
 assert.deepEqual(env.tools, ['adb', 'hdc'], '工具能力只记名字')
+assert.equal(env.dshVersion, '0.3.0-rc.3', '画像应含宿主 DSH 版本')
+assert.equal(env.pluginVersion, '0.0.25', '画像应含插件版本')
+assert.equal(env.permissionMode, 'default', '画像应含权限模式')
+assert.deepEqual(env.fedDeniedTools, ['create_goal', 'federation_dispatch'], '画像应含联邦硬禁工具名')
 assert.equal(env.hostname, undefined, '默认不采集主机名（隐私）')
 assert.ok(!JSON.stringify(env).includes('/'), '画像不得含路径分隔符')
 assert.ok(!JSON.stringify(env).includes('192.'), '画像不得含 IP')

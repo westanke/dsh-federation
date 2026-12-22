@@ -21,6 +21,7 @@ import { RoomStore } from './host/room-store.js'
 import { InvokeStore } from './host/invoke-store.js'
 import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor, FED_GUARD } from './host/executor.js'
+import { FED_DENIED_TOOLS } from './host/executor.js'
 import { isFederationDescendant } from './host/loop-guard.js'
 import { ADVERTISED_CAPABILITIES } from './host/capabilities.js'
 import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
@@ -33,7 +34,18 @@ import {
 import { readFile as fsReadFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+
+// 版本画像（#6）：本插件版本 + 宿主 DSH 版本，仅用于 hello 兼容性预检，不含路径。
+const PLUGIN_VERSION = (() => {
+  try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '' }
+  catch { return '' }
+})()
+const DSH_VERSION = (() => {
+  try { return createRequire(import.meta.url)('@deepseek-ai/dsh/package.json').version || '' }
+  catch { return process.env.DSH_VERSION || '' }
+})()
 
 // 回执绝对时间（2026-12-21 用户定）：ISO 8601 + 本地可读，派活结果不再只给耗时秒数。
 const isoTime = ts => {
@@ -604,11 +616,20 @@ export function apply(ctx, config = {}) {
     return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
   })
 
+  // 环境画像统一口径（#6/#1）：版本 + 权限模式 + 联邦硬禁工具名，不含路径/IP/令牌。
+  const envOptions = () => ({
+    includeHostname: config.includeHostname === true,
+    dshVersion: DSH_VERSION,
+    pluginVersion: PLUGIN_VERSION,
+    permissionMode: normalizeMode(config.permissionMode ?? config.mode),
+    fedDeniedTools: FED_DENIED_TOOLS,
+  })
+
   const daemon = new FederationDaemon({
     identity: {
       id: peerId, name, online: true, capabilities: ADVERTISED_CAPABILITIES,
-      // 握手上报本机简单环境画像（os/arch/language/runtime），对端可见、可引进 prompt。
-      env: collectEnvironment({ includeHostname: config.includeHostname === true }),
+      // 握手上报本机简单环境画像（os/arch/language/runtime + 版本与工具边界），对端可见、可引进 prompt。
+      env: collectEnvironment(envOptions()),
     },
     transport,
     executor,
@@ -859,7 +880,8 @@ export function apply(ctx, config = {}) {
     return [
       '# Federated peers (dsh-federation)',
       'These remote DSH agents are online and can be dispatched tasks via the federation_dispatch tool. Each peer is a managed team member; its role and responsibility below tell you which work to assign.',
-      'Each line lists the peer id, name, and its self-reported environment/capabilities (os, arch, language, runtime, tools such as adb/hdc).',
+      'Each line lists the peer id, name, and its self-reported environment/capabilities (os, arch, language, runtime, dshVersion/pluginVersion/permissionMode, tools such as adb/hdc, fedDeniedTools).',
+      'Note: env.tools are host-detected tool names; fedDeniedTools are tools hard-denied in dispatch sessions. The actual visible tool set in a dispatch session is decided by the host kernel (not by the plugin), so verify with a probe when unsure.',
       'To check a dispatched task\'s live progress without waiting for its reply, use the federation_status tool (the remote daemon answers directly, even if its agent is stuck).',
       peers.length ? lines.join('\n') : '(no peers online)',
     ].join('\n')
@@ -908,6 +930,7 @@ export function apply(ctx, config = {}) {
             idempotencyKey: { type: 'string', description: 'Optional stable key for retry dedup; the same key reuses the previous result instead of re-executing the task.' },
             wait: { type: 'boolean', description: 'Default true: wait for the peer result. false: return immediately with callId and read the result later via federation_result.' },
             timeoutMs: { type: 'number', description: 'Optional per-call wait timeout in ms (1000-3600000); overrides the global default 90000 for this dispatch only.' },
+            sessionId: { type: 'string', description: 'Optional: reuse a specific remote fed- session id so follow-up tasks share context instead of creating a new session (the peer forces a fed- prefix).' },
           },
           required: ['target', 'prompt'],
           additionalProperties: false,
@@ -965,6 +988,9 @@ export function apply(ctx, config = {}) {
             ? args.idempotencyKey.trim().slice(0, 128) : ''
           if (idemKey) params.idempotencyKey = idemKey
           if (Number.isFinite(Number(args?.timeoutMs))) params.timeoutMs = Number(args.timeoutMs)
+          if (typeof args?.sessionId === 'string' && args.sessionId.trim()) {
+            params.sessionId = args.sessionId.trim().slice(0, 128)
+          }
           if (runtimeModel.provider) params.provider = runtimeModel.provider
           if (runtimeModel.model) params.model = runtimeModel.model
           if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
@@ -1246,14 +1272,14 @@ export function apply(ctx, config = {}) {
       // 复用外层 isFileSendAllowed 路径白名单 + fileTransfer 的体积上限/文件名安全，失败不回显路径。
       offs.push(scope.tools.register({
         name: 'federation_file',
-        description: 'Send a local file to a federated peer, list received files, or remove a received file. IMPORTANT: for action=send, the file must already live inside one of these allowed roots — the session working directory (cwd), the configured default working directory, or the file-transfer receive directory. Paths outside them (e.g. Downloads, Desktop) are rejected with invalid-params even when absolute: copy the file into the working directory first, then send. Received files land in the file-transfer directory (default "federation-files" under the DSH home); list returns the absolute path of each file. (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
+        description: 'Send a local file to a federated peer, list received files, read a received text file, or remove a received file. IMPORTANT: for action=send, the file must already live inside one of these allowed roots — the session working directory (cwd), the configured default working directory, or the file-transfer receive directory. Paths outside them (e.g. Downloads, Desktop) are rejected with invalid-params even when absolute: copy the file into the working directory first, then send. Received files land in the file-transfer directory (default "federation-files" under the DSH home); list returns the absolute path of each file, and read returns the UTF-8 text of one received file by name (≤64KB). (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
         parameters: {
           type: 'object',
           properties: {
-            action: { type: 'string', enum: ['send', 'list', 'remove'], description: 'send = send a local file; list = received files; remove = delete a received file.' },
+            action: { type: 'string', enum: ['send', 'list', 'read', 'remove'], description: 'send = send a local file; list = received files; read = read a received text file by name (≤64KB UTF-8); remove = delete a received file.' },
             target: { type: 'string', description: 'Peer id (required for send).' },
             path: { type: 'string', description: 'Local file path to send (required for send). MUST be inside an allowed root (cwd / configured default directory / file-transfer dir); absolute paths outside these roots such as Downloads are rejected — copy into cwd first.' },
-            name: { type: 'string', description: 'Optional display name for send, or file name for remove.' },
+            name: { type: 'string', description: 'Optional display name for send, or received file name for read / remove.' },
           },
           required: ['action'],
           additionalProperties: false,
@@ -1267,6 +1293,7 @@ export function apply(ctx, config = {}) {
               files: { type: 'array', items: { type: 'object' } },
               name: { type: 'string' },
               size: { type: 'number' },
+              text: { type: 'string' },
             },
             required: ['ok'],
           },
@@ -1277,8 +1304,10 @@ export function apply(ctx, config = {}) {
                 ? (value.files.length
                   ? value.files.map(f => `- ${f.name} · ${Math.round((f.size || 0) / 1024)}KB · from ${f.from || '?'}${f.path ? ` · ${f.path}` : ''}${f.receivedAt ? ` · 收到于 ${new Date(f.receivedAt).toLocaleString()}` : ''}`).join('\n')
                   : '(暂无收到的文件)')
-                : `已发送 ${value.name || ''}${value.size ? ` (${Math.round(value.size / 1024)}KB)` : ''}`)
-              : `file failed: ${value?.code ?? 'unknown'}`,
+                : typeof value.text === 'string'
+                  ? `读取 ${value.name || ''} (${value.size ?? value.text.length} 字节)：\n${value.text}`
+                  : `已发送 ${value.name || ''}${value.size ? ` (${Math.round(value.size / 1024)}KB)` : ''}`)
+              : `file failed: ${value?.code ?? 'unknown'}${value?.maxBytes ? ` (max ${value.maxBytes} bytes)` : ''}${value?.hint ? ` · ${value.hint}` : ''}`,
           }],
         },
         async execute(args) {
@@ -1286,6 +1315,22 @@ export function apply(ctx, config = {}) {
           if (action === 'list') {
             const files = await fileTransfer.list()
             return { ok: true, files: Array.isArray(files) ? files : [] }
+          }
+          if (action === 'read') {
+            const name = typeof args?.name === 'string' ? args.name.trim() : ''
+            if (!name) return { ok: false, code: 'invalid-params' }
+            const content = await fileTransfer.read(name)
+            if (!content) return { ok: false, code: 'not-found' }
+            const MAX_READ_BYTES = 65536
+            if (content.length > MAX_READ_BYTES) {
+              return { ok: false, code: 'payload-too-large', name: path.basename(name), size: content.length, maxBytes: MAX_READ_BYTES }
+            }
+            try {
+              const text = new TextDecoder('utf-8', { fatal: true }).decode(content)
+              return { ok: true, name: path.basename(name), size: content.length, text }
+            } catch {
+              return { ok: false, code: 'invalid-params', name: path.basename(name), hint: 'not-utf8-text' }
+            }
           }
           if (action === 'remove') {
             const name = typeof args?.name === 'string' ? args.name.trim() : ''
@@ -1362,7 +1407,7 @@ export function apply(ctx, config = {}) {
           available: true,
           self: {
             id: peerId, name, capabilities: ADVERTISED_CAPABILITIES,
-            env: collectEnvironment({ includeHostname: config.includeHostname === true }),
+            env: collectEnvironment(envOptions()),
           },
           transport: {
             mode,

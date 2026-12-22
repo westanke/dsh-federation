@@ -86,6 +86,12 @@ try {
   assert.ok(FED_DENIED_TOOLS.includes('federation_dispatch')
     && FED_DENIED_TOOLS.includes('federation_result'), '派活会话应隐藏派活与结果工具')
 
+  // 6. 回归（#3）：sessionId 续接参数暴露且透传不破坏现有语义
+  assert.ok(dispatch.parameters.properties.sessionId, '派活工具应暴露 sessionId 续接参数')
+  const followup = await dispatch.execute({ target: 'OFFLINE', prompt: 'x', wait: false, sessionId: 'followup-1' }, exec)
+  assert.equal(followup.ok, true, '带 sessionId 的后台派活应正常受理')
+  assert.match(followup.callId, /^tool-/)
+
   console.log('PASS background-dispatch：后台派活立即返回 + 结果回收 + 同步语义不变')
 } finally {
   for (const off of disposers.reverse()) { try { off?.() } catch { /* 清理容错 */ } }

@@ -102,7 +102,30 @@ async function main() {
   assert.deepEqual(await file.execute({ action: 'remove', name: '' }), { ok: false, code: 'invalid-params' })
   assert.deepEqual(await file.execute({ action: 'remove', name: 'no-such.txt' }), { ok: false, code: 'not-found' })
 
-  console.log('PASS conversation-tools：房间 send/list + 文件 list/remove + 路径白名单拒绝 + 参数校验 可证伪')
+  // 回归（B2）：federation_file read 能读到已收文本，且路径穿越/超限/非 UTF-8/不存在均收敛固定码。
+  const recvDir = join(testDir, 'recv')
+  mkdirSync(recvDir, { recursive: true })
+  writeFileSync(join(recvDir, 'SKILL.md'), '---\nname: demo\n---\n审查正文', 'utf8')
+  writeFileSync(join(recvDir, 'big.txt'), 'x'.repeat(65537), 'utf8')
+  writeFileSync(join(recvDir, 'bin.dat'), Buffer.from([0xff, 0xfe, 0x00]))
+  writeFileSync(join(recvDir, 'manifest.json'), JSON.stringify([
+    { name: 'SKILL.md', size: 9, from: 'peer-a', receivedAt: 1 },
+    { name: 'big.txt', size: 65537, from: 'peer-a', receivedAt: 2 },
+    { name: 'bin.dat', size: 3, from: 'peer-a', receivedAt: 3 },
+  ]), 'utf8')
+  const readOk = await file.execute({ action: 'read', name: 'SKILL.md' })
+  assert.equal(readOk.ok, true, 'read 应读到已收文本')
+  assert.equal(readOk.text, '---\nname: demo\n---\n审查正文', 'read 应返回逐字正文')
+  assert.equal(readOk.name, 'SKILL.md')
+  const rendered = file.output.render({ action: 'read' }, readOk)[0].text
+  assert.ok(rendered.includes('审查正文'), 'render 应展示正文')
+  assert.equal((await file.execute({ action: 'read', name: '' })).code, 'invalid-params')
+  assert.equal((await file.execute({ action: 'read', name: '../secret' })).code, 'not-found', '路径穿越应被安全名拒绝')
+  assert.equal((await file.execute({ action: 'read', name: 'big.txt' })).code, 'payload-too-large', '超 64KB 应拒绝')
+  assert.equal((await file.execute({ action: 'read', name: 'bin.dat' })).code, 'invalid-params', '非 UTF-8 应拒绝')
+  assert.equal((await file.execute({ action: 'read', name: 'no-such.txt' })).code, 'not-found')
+
+  console.log('PASS conversation-tools：房间 send/list + 文件 list/read/remove + 路径白名单拒绝 + 参数校验 可证伪')
 }
 
 try {
