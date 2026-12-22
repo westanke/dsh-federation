@@ -70,6 +70,10 @@
         heartbeatMs: 30000       # hello 心跳间隔
         peerTtlMs: 90000         # peer 心跳超时（3 倍心跳，容忍抖动）
         seenInboundMax: 4096     # 入站 callId 去重缓存上限（防无界增长）
+        # 0.0.27 可靠性默认落盘（均在工作区 var/，禁写 /tmp；显式 'none' 才禁用）：
+        # idempotencyDir 默认 var/federation-idem；invokeStoreDir 默认 var/federation-invoke；
+        # resultStoreDir 默认 var/federation-results；会话续接索引 var/federation-sessions.json。
+        # allowGuardDegradation: false = 非 full 授权且内核 tools.restrict 缺席时 fail-closed。
         # 房间消息持久化：留空=仅内存（重启丢）；填目录=JSONL 落盘可回放
         roomStoreDir: ''
         roomMaxLines: 2000       # 每房间最多保留消息数

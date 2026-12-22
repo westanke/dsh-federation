@@ -40,7 +40,7 @@
 
 /** 固定失败码：`ok:false` 只带固定码，绝不带上游自由文本。 */
 /**
- * @typedef {('peer-not-found' | 'capability-forbidden' | 'runtime-error' | 'timeout' | 'cancelled' | 'payload-too-large' | 'checksum-mismatch' | 'invalid-params')} FedFailureCode
+ * @typedef {('peer-not-found' | 'capability-forbidden' | 'runtime-error' | 'busy' | 'timeout' | 'cancelled' | 'payload-too-large' | 'checksum-mismatch' | 'invalid-params' | 'acceptance-incomplete' | 'unsupported-capability' | 'reload-interrupted')} FedFailureCode
  */
 
 /**

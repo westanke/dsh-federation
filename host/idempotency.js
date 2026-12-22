@@ -71,7 +71,12 @@ export class IdempotencyStore {
       if (rec[field] !== undefined) timeFields[field] = rec[field]
     }
     if (rec.ok) return { ok: true, result: rec.result, ...timeFields }
-    return { ok: false, code: rec.code, ...timeFields }
+    return {
+      ok: false, code: rec.code, ...timeFields,
+      ...(rec.missing ? { missing: rec.missing } : {}),
+      ...(rec.acceptance ? { acceptance: rec.acceptance } : {}),
+      ...(rec.reloadInterrupted ? { reloadInterrupted: true } : {}),
+    }
   }
 
   /** 是否已开始但未结算。 */
@@ -99,7 +104,10 @@ export class IdempotencyStore {
    * 落结算记录（成功失败都落），清 inflight。
    * 返回的布尔表示是否成功接受该结算；非法 key 返回 false。
    */
-  settle(key, { ok, result, code, startedAt, startedAtText, endedAt, endedAtText, durationMs } = {}) {
+  settle(key, {
+    ok, result, code, startedAt, startedAtText, endedAt, endedAtText, durationMs,
+    missing, acceptance, reloadInterrupted,
+  } = {}) {
     if (!safeKey(key)) return false
     this.#evictExpired()
     const rec = { key, state: 'settled', ok: ok === true, ts: Date.now() }
@@ -107,6 +115,10 @@ export class IdempotencyStore {
       if (result !== undefined) rec.result = result
     } else {
       rec.code = code != null ? String(code) : 'runtime-error'
+      // 0.0.27：严格验收缺失字段与重载中断标记随结算落盘，重放时保持语义一致。
+      if (Array.isArray(missing)) rec.missing = missing
+      if (acceptance && typeof acceptance === 'object') rec.acceptance = acceptance
+      if (reloadInterrupted === true) rec.reloadInterrupted = true
     }
     // 绝对时间随结算记录持久化：跨进程/TTL 内重放仍带「开始/完成」。
     const times = { startedAt, startedAtText, endedAt, endedAtText, durationMs }

@@ -33,10 +33,14 @@
  *   { v: number; t: 'room'; from: string; roomId: string; text: string; target?: string; sequence: number; time: number } |
  *   { v: number; t: 'invoke'; from: string; callId: string; capability: string; idempotencyKey?: string; via?: string[]; timeoutMs?: number; params?: Record<string, unknown> } |
  *   { v: number; t: 'invoke-event'; from: string; callId: string; event: FedInvokeEvent } |
- *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown; startedAt?: string; startedAtText?: string; endedAt?: string; endedAtText?: string; durationMs?: number; transportFallback?: {from: string; to: string; reason: string} } |
+ *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown; startedAt?: string; startedAtText?: string; endedAt?: string; endedAtText?: string; durationMs?: number; missing?: string[]; acceptance?: Record<string,unknown>; reloadInterrupted?: boolean; transportFallback?: {from: string; to: string; reason: string} } |
  *   { v: number; t: 'invoke-cancel'; from: string; callId: string } |
  *   { v: number; t: 'invoke-status'; from: string; requestId: string; callId?: string } |
  *   { v: number; t: 'invoke-status-resp'; from: string; requestId: string; ok: boolean; tasks?: FedTaskStatus[]; code?: FedFailureCode; at?: string } |
+ *   { v: number; t: 'invoke-reconcile'; from: string; requestId: string; callId?: string; idempotencyKey?: string } |
+ *   { v: number; t: 'invoke-reconcile-resp'; from: string; requestId: string; ok: boolean; settled?: {ok:boolean;code?:string;result?:unknown;missing?:string[];acceptance?:Record<string,unknown>;reloadInterrupted?:boolean}; running?: FedTaskStatus } |
+ *   { v: number; t: 'invoke-results-query'; from: string; requestId: string; limit?: number } |
+ *   { v: number; t: 'invoke-results-resp'; from: string; requestId: string; ok: boolean; rows?: Array<{callId:string;ok:boolean;status:string;code?:string;endedAt?:string}> } |
  *   { v: number; t: 'file-offer'; from: string; target: string; transferId: string; name: string; size: number; sha256: string; chunks: number; mime?: string } |
  *   { v: number; t: 'file-chunk'; from: string; target: string; transferId: string; seq: number; data: string } |
  *   { v: number; t: 'file-done'; from: string; target: string; transferId: string; ok: boolean; code?: string; name?: string; size?: number } |

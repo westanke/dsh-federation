@@ -33,6 +33,8 @@ import { randomUUID } from 'node:crypto'
 import { IdempotencyStore } from './idempotency.js'
 import { capabilitySupported, ADVERTISED_CAPABILITIES } from './capabilities.js'
 import { decide, applyApproval, normalizeMode } from './permission.js'
+import { createTargetQueue } from './target-queue.js'
+import { resolve as resolvePath } from 'node:path'
 
 /**
  * via 链最大跳数（M8）：旧版用 slice(0,16)/slice(-16) 截断，链首 origin 会被挤出，
@@ -67,6 +69,12 @@ const MAX_VIA_HOPS = 64
  * @property {(peerId: string) => boolean} [isPeerAllowed] 派活是否允许发给该 target（缺省放行；收紧时注入）。
  * @property {import('./file-transfer.js').FileTransferService} [fileTransfer] 文件传输服务；file-* 帧转交它处理。
  * @property {boolean} [fileAuthRequired] file-offer 是否走高危权限门禁（S2）；缺省 false 保持兼容。
+ * @property {string} [idempotencyDir] 幂等结算落盘目录；缺省 var/federation-idem，显式 'none' 禁用。
+ * @property {(info: {callId: string, target: string, request: object, result: object, reason: string}) => void} [onSettled] 在途结算钩子（写结果表/历史）。
+ * @property {(info: {callId: string, target: string, request: object, result: object}) => void} [onLateResult] 迟到结算回填钩子。
+ * @property {number} [targetQueueMaxPerTarget] 每 target 队列深度上限，缺省 8。
+ * @property {number} [targetQueueMaxTargets] 队列目标数上限，缺省 128。
+ * @property {number} [lateWatcherTtlMs] 迟到回执跟踪有效期，缺省 30 分钟。
  */
 
 /** 在途入站派活：callId → AbortController（收到 invoke-cancel 时中止）。 */
@@ -104,6 +112,14 @@ const timeFieldsOf = record => {
   }
   return out
 }
+/** 失败结算的额外字段（0.0.27）：严格验收缺失字段与重载中断标记随重放透传。 */
+const failureFieldsOf = record => {
+  const out = timeFieldsOf(record)
+  if (Array.isArray(record?.missing)) out.missing = record.missing
+  if (record?.acceptance && typeof record.acceptance === 'object') out.acceptance = record.acceptance
+  if (record?.reloadInterrupted === true) out.reloadInterrupted = true
+  return out
+}
 
 export class FederationDaemon {
   constructor(options) {
@@ -121,6 +137,26 @@ export class FederationDaemon {
     /** 会话进度旁路表：callId → {direction, peer, capability, startedAt, lastText}。
      *  只服务于 invoke-status 查询，不改变 pending/runningInbound 的既有语义与 value 形状。 */
     this.taskProgress = new Map()
+    /** 迟到结算回填：超时后保留 callId → {target, request, ts}，收到 invoke-done 自动回填。 */
+    this.lateWatchers = new Map()
+    /** 按 callId 缓存本机已结算结果（供 invoke-reconcile 查询），有界。 */
+    this.settledByCallId = new Map()
+    /** 入站 callId → idempotencyKey，插件重载中断时用于落幂等结算。 */
+    this.inboundKeys = new Map()
+    this.lateWatcherTtlMs = Number(options.lateWatcherTtlMs) || 30 * 60 * 1000
+    this.maxLateWatchers = Number(options.lateWatcherMax) || 500
+    /** 主动核对请求：requestId → {resolve, timer}。 */
+    this.reconcileRequests = new Map()
+    /** 跨节点结果索引查询：requestId → {resolve, timer}。 */
+    this.resultQueries = new Map()
+    /** 每 target 有界串行队列（0.0.27）：出站按 target、入站按本机身份单键串行。 */
+    this.targetQueue = createTargetQueue(
+      Number(options.targetQueueMaxPerTarget) || 8,
+      Number(options.targetQueueMaxTargets) || 128,
+    )
+    /** 结算钩子：在途与迟到结算回填结果表/历史，拦截「活干完回执丢」。 */
+    this.onSettled = options.onSettled
+    this.onLateResult = options.onLateResult
     /** 在途状态查询：requestId → {resolve, timer}；收到 invoke-status-resp 时兑现。 */
     this.statusRequests = new Map()
     /** 幂等 inflight 等待者：key → wake[]；重复请求挂起等首次结算后重放，切断重试饥饿环。 */
@@ -135,9 +171,11 @@ export class FederationDaemon {
     this.audit = options.audit
     /** 跨主机文件传输：file-* 帧由它消费，daemon 不碰字节细节。 */
     this.fileTransfer = options.fileTransfer
-    /** 幂等键存储：dir 留空走纯内存，配置即持久化、失败也落表（旧 seenInbound 已并入此处）。 */
+    /** 幂等键存储：0.0.27 默认落盘 var/federation-idem，显式 'none' 才退化为纯内存。 */
+    const idemDir = options.idempotencyDir === 'none' ? ''
+      : (options.idempotencyDir || resolvePath('var/federation-idem'))
     this.idem = new IdempotencyStore({
-      dir: options.idempotencyDir || '',
+      dir: idemDir,
       maxLines: Number(options.idempotencyMaxLines) || Number(options.seenInboundMax) || 1000,
       ttlMs: Number(options.idempotencyTtlMs) || Number(options.seenInboundTtlMs) || 10 * 60 * 1000,
       logger: options.logger,
@@ -273,7 +311,30 @@ export class FederationDaemon {
       if (this.queueOffline) return this.queueInvoke(request, emit, callId)
       return { ok: false, code: 'peer-not-found' }
     }
-    return new Promise(resolve => this.dispatch(request, emit, resolve, callId))
+    // 0.0.27 串行队列下移 daemon 出站：工具层、REST /invoke、/invoke/batch、/invoke/stream、
+    // @成员快捷派活统一经此，避免并发 dispose 在途会话。
+    return this.targetQueue.run(request.target, () =>
+      new Promise(resolve => this.dispatch(request, emit, resolve, callId)))
+  }
+
+  /** 超时后保留跟踪，收到迟到 invoke-done 时自动回填结果表/历史。 */
+  #trackLate(callId, request) {
+    const now = Date.now()
+    for (const [id, rec] of this.lateWatchers) {
+      if (now - rec.ts > this.lateWatcherTtlMs) this.lateWatchers.delete(id)
+    }
+    if (this.lateWatchers.size >= this.maxLateWatchers) {
+      this.lateWatchers.delete(this.lateWatchers.keys().next().value)
+    }
+    this.lateWatchers.set(callId, { target: request.target, request, ts: now })
+  }
+
+  /** 按 callId 缓存已结算结果，供 invoke-reconcile 主动核对。 */
+  #rememberSettled(callId, result) {
+    this.settledByCallId.set(callId, result)
+    if (this.settledByCallId.size > this.maxLateWatchers) {
+      this.settledByCallId.delete(this.settledByCallId.keys().next().value)
+    }
   }
 
   /** 真正建 pending 并发出 invoke 帧；send 失败也兑现 promise（修掉原有悬挂）。 */
@@ -285,6 +346,13 @@ export class FederationDaemon {
       clearTimeout(timer)
       this.pending.delete(callId)
       this.taskProgress.delete(callId)
+      this.#rememberSettled(callId, value)
+      try {
+        this.onSettled?.({
+          callId, target: request.target, request, result: value,
+          reason: value?.code === 'timeout' ? 'timeout' : 'settled',
+        })
+      } catch { /* 钩子容错，不影响主流程 */ }
       resolve(value)
     }
     // 单次超时覆盖：request.timeoutMs 合法时优先，否则用全局 invokeTimeoutMs。
@@ -293,9 +361,10 @@ export class FederationDaemon {
       ? reqTimeout : this.invokeTimeoutMs
     const timer = setTimeout(() => {
       this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'inflight' })
+      this.#trackLate(callId, request)
       finish({ ok: false, code: 'timeout' })
     }, timeoutMs)
-    this.pending.set(callId, { target: request.target, emit, resolve: finish })
+    this.pending.set(callId, { target: request.target, emit, resolve: finish, request })
     this.taskProgress.set(callId, {
       direction: 'outbound', peer: request.target, capability: request.capability,
       startedAt: Date.now(), lastText: '',
@@ -324,6 +393,7 @@ export class FederationDaemon {
       const timer = setTimeout(() => {
         this.queuedInvokes.delete(callId)
         this.taskProgress.delete(callId)
+        this.#trackLate(callId, request)
         this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'offline-queue' })
         resolve({
           ok: false, code: 'timeout', queued: true,
@@ -356,7 +426,8 @@ export class FederationDaemon {
       // 排队→在途：把进度条目的 queued 标记去掉，保持原 startedAt（含排队等待时长）。
       const progress = this.taskProgress.get(callId)
       if (progress) progress.queued = false
-      this.dispatch(item.request, item.emit, item.resolve, callId)
+      void this.targetQueue.run(peerId, () =>
+        new Promise(resolve => this.dispatch(item.request, item.emit, item.resolve, callId)))
     }
   }
 
@@ -371,6 +442,9 @@ export class FederationDaemon {
       clearTimeout(queued.timer)
       this.taskProgress.delete(callId)
       this.audit?.record('invoke-cancelled', { peer: queued.target, callId, reason: 'queued' })
+      const value = { ok: false, code: 'cancelled' }
+      this.#rememberSettled(callId, value)
+      try { this.onSettled?.({ callId, target: queued.target, request: queued.request, result: value, reason: 'cancelled' }) } catch { /* 容错 */ }
       queued.resolve({ ok: false, code: 'cancelled' })
       return true
     }
@@ -380,7 +454,12 @@ export class FederationDaemon {
     this.pending.delete(callId)
     this.taskProgress.delete(callId)
     this.audit?.record('invoke-cancelled', { peer: pending.target, callId, reason: 'inflight' })
-    pending.resolve({ ok: false, code: 'cancelled' })
+    const value = { ok: false, code: 'cancelled' }
+    this.#rememberSettled(callId, value)
+    try {
+      this.onSettled?.({ callId, target: pending.target, request: pending.request, result: value, reason: 'cancelled' })
+    } catch { /* 容错 */ }
+    pending.resolve(value)
     void this.transport.send(pending.target, {
       v: 1, t: 'invoke-cancel', from: this.identity.id, callId,
     }).catch(() => {})
@@ -439,8 +518,73 @@ export class FederationDaemon {
     })
   }
 
-  /** 关闭：停传输、清空待处理（等待方收到 runtime-error 避免悬挂）。 */
-  async close() {
+  /**
+   * 主动向对端核对一次超时/断链派活的最终结算（0.0.27）。
+   * 不重派、不烧 token：对端从幂等表 / 已结算缓存回答，用于回填迟到结果。
+   */
+  queryReconcile(target, { callId, idempotencyKey } = {}, timeoutMs) {
+    if (!this.transport.knownPeers().includes(target)) {
+      return Promise.resolve({ ok: false, code: 'peer-not-found' })
+    }
+    const requestId = `reconcile-${randomUUID()}`
+    const limit = Number(timeoutMs) || this.statusTimeoutMs
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.reconcileRequests.delete(requestId)
+        this.audit?.record('invoke-reconcile-timeout', { peer: target, callId })
+        resolve({ ok: false, code: 'timeout' })
+      }, limit)
+      timer.unref?.()
+      this.reconcileRequests.set(requestId, { resolve, timer })
+      void this.transport.send(target, {
+        v: 1, t: 'invoke-reconcile', from: this.identity.id, requestId,
+        ...(callId ? { callId } : {}),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      }).catch(() => {
+        clearTimeout(timer)
+        this.reconcileRequests.delete(requestId)
+        resolve({ ok: false, code: 'runtime-error' })
+      })
+    })
+  }
+
+  /** 查询在线 peer 最近结算索引（供跨节点任务板合并，不含正文防超帧）。 */
+  queryRemoteResults(target, limit = 10, timeoutMs) {
+    if (!this.transport.knownPeers().includes(target)) {
+      return Promise.resolve({ ok: false, code: 'peer-not-found', rows: [] })
+    }
+    const requestId = `results-${randomUUID()}`
+    const limitMs = Number(timeoutMs) || this.statusTimeoutMs
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    const timer = setTimeout(() => {
+      this.resultQueries.delete(requestId)
+      resolve({ ok: false, code: 'timeout', rows: [] })
+    }, limitMs)
+    timer.unref?.()
+    this.resultQueries.set(requestId, { resolve, timer })
+    void this.transport.send(target, {
+      v: 1, t: 'invoke-results-query', from: this.identity.id, requestId,
+      limit: Math.max(1, Math.min(20, Number(limit) || 10)),
+    }).catch(() => {
+      clearTimeout(timer)
+      this.resultQueries.delete(requestId)
+      resolve({ ok: false, code: 'runtime-error', rows: [] })
+    })
+    return promise
+  }
+
+  /**
+   * 关闭：停传输、清空待处理（等待方收到明确失败码避免悬挂）。
+   * 0.0.27：reason='reload-interrupted' 时把在途 outbound 结算落盘并给 inbound 幂等表
+   * 写 reload-interrupted，避免 HMR/升级时「活干完、回执丢、对端重放无记录」。
+   */
+  async close(reason = 'disposed') {
+    const interrupted = reason === 'reload-interrupted'
+    const settleValue = {
+      ok: false, code: interrupted ? 'reload-interrupted' : 'runtime-error',
+      ...(interrupted ? { reloadInterrupted: true } : {}),
+    }
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = undefined
     await this.fileTransfer?.close()
@@ -451,7 +595,13 @@ export class FederationDaemon {
       }
     }
     this.inflightWaiters.clear()
-    for (const pending of this.pending.values()) pending.resolve({ ok: false, code: 'runtime-error' })
+    for (const [callId, pending] of this.pending) {
+      this.#rememberSettled(callId, settleValue)
+      try {
+        this.onSettled?.({ callId, target: pending.target, request: pending.request, result: settleValue, reason })
+      } catch { /* 钩子容错 */ }
+      pending.resolve(settleValue)
+    }
     this.pending.clear()
     this.taskProgress.clear()
     for (const query of this.statusRequests.values()) {
@@ -459,15 +609,38 @@ export class FederationDaemon {
       query.resolve({ ok: false, code: 'runtime-error', tasks: [] })
     }
     this.statusRequests.clear()
-    for (const item of this.queuedInvokes.values()) {
+    for (const q of this.reconcileRequests.values()) {
+      clearTimeout(q.timer)
+      q.resolve({ ok: false, code: 'runtime-error', tasks: [] })
+    }
+    this.reconcileRequests.clear()
+    for (const q of this.resultQueries.values()) {
+      clearTimeout(q.timer)
+      q.resolve({ ok: false, code: 'runtime-error', rows: [] })
+    }
+    this.resultQueries.clear()
+    for (const [callId, item] of this.queuedInvokes) {
       clearTimeout(item.timer)
-      item.resolve({ ok: false, code: 'runtime-error' })
+      this.#rememberSettled(callId, settleValue)
+      try {
+        this.onSettled?.({ callId, target: item.target, request: item.request, result: settleValue, reason })
+      } catch { /* 钩子容错 */ }
+      item.resolve(settleValue)
     }
     this.queuedInvokes.clear()
+    if (interrupted) {
+      for (const key of this.inboundKeys.values()) {
+        this.idem.settle(key, { ok: false, code: 'reload-interrupted', reloadInterrupted: true })
+        this.flushInflightWaiters(key)
+      }
+    }
+    this.inboundKeys.clear()
     for (const controller of this.runningInbound.values()) controller.abort()
     this.runningInbound.clear()
     this.peerTable.clear()
     this.peerLastSeen.clear()
+    this.targetQueue.clear()
+    this.lateWatchers.clear()
     this.idem?.close()
     await this.transport.close()
     this.started = false
@@ -573,6 +746,59 @@ export class FederationDaemon {
         : { ok: false, code: framed.code ?? 'runtime-error', tasks: [] })
       return
     }
+    if (framed.t === 'invoke-reconcile') {
+      // 0.0.27 主动核对：按 callId / idempotencyKey 查本机幂等表与已结算缓存，
+      // 让超时/断链后无需重派即可补回「迟到结算」。
+      const key = String(framed.idempotencyKey || framed.callId || '')
+        .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128)
+      const replay = key ? this.idem.check(key) : null
+      const byCall = framed.callId ? this.settledByCallId.get(framed.callId) : null
+      const settled = replay || byCall || null
+      let payload = settled
+      if (payload && JSON.stringify(payload).length > 48000) {
+        payload = { ok: payload.ok, code: payload.code, truncated: true }
+      }
+      const running = framed.callId ? this.statusSnapshot(framed.callId)[0] : null
+      void this.transport.send(from, {
+        v: 1, t: 'invoke-reconcile-resp', from: this.identity.id,
+        requestId: framed.requestId, ok: true,
+        ...(payload ? { settled: payload } : {}),
+        ...(running ? { running } : {}),
+      }).catch(() => {})
+      return
+    }
+    if (framed.t === 'invoke-reconcile-resp') {
+      const query = this.reconcileRequests.get(framed.requestId)
+      if (query === undefined) return
+      clearTimeout(query.timer)
+      this.reconcileRequests.delete(framed.requestId)
+      query.resolve({ ok: true, settled: framed.settled ?? null, running: framed.running ?? null })
+      return
+    }
+    if (framed.t === 'invoke-results-query') {
+      // 0.0.27 跨节点任务板：只回最近结算索引（不含正文/大 result），防超帧。
+      const limit = Math.max(1, Math.min(20, Number(framed.limit) || 10))
+      const rows = [...this.settledByCallId.entries()].slice(-limit).map(([callId, result]) => ({
+        callId,
+        ok: result?.ok === true,
+        status: result?.ok === true ? 'ok' : 'failed',
+        ...(result?.code ? { code: result.code } : {}),
+        ...(result?.endedAt || result?.result?.endedAt ? { endedAt: result.endedAt || result.result.endedAt } : {}),
+      }))
+      void this.transport.send(from, {
+        v: 1, t: 'invoke-results-resp', from: this.identity.id,
+        requestId: framed.requestId, ok: true, rows,
+      }).catch(() => {})
+      return
+    }
+    if (framed.t === 'invoke-results-resp') {
+      const query = this.resultQueries.get(framed.requestId)
+      if (query === undefined) return
+      clearTimeout(query.timer)
+      this.resultQueries.delete(framed.requestId)
+      query.resolve({ ok: true, rows: Array.isArray(framed.rows) ? framed.rows : [] })
+      return
+    }
     if (framed.t === 'invoke-event') {
       const pending = this.pending.get(framed.callId)
       if (pending === undefined || pending.target !== from) return
@@ -581,21 +807,34 @@ export class FederationDaemon {
     }
     if (framed.t === 'invoke-done') {
       const pending = this.pending.get(framed.callId)
-      if (pending === undefined || pending.target !== from) return
-      this.pending.delete(framed.callId)
-      pending.resolve(
-        framed.ok
-          ? { ok: true, ...(framed.result === undefined ? {} : { result: framed.result }) }
-          : {
-            ok: false, code: framed.code ?? 'runtime-error',
-            // 回执绝对时间：失败分支同样透传，别让 invoke-done 丢字段。
-            ...(framed.startedAt ? { startedAt: framed.startedAt } : {}),
-            ...(framed.startedAtText ? { startedAtText: framed.startedAtText } : {}),
-            ...(framed.endedAt ? { endedAt: framed.endedAt } : {}),
-            ...(framed.endedAtText ? { endedAtText: framed.endedAtText } : {}),
-            ...(framed.durationMs !== undefined ? { durationMs: framed.durationMs } : {}),
-          },
-      )
+      const value = framed.ok
+        ? { ok: true, ...(framed.result === undefined ? {} : { result: framed.result }) }
+        : {
+          ok: false, code: framed.code ?? 'runtime-error',
+          // 回执绝对时间：失败分支同样透传，别让 invoke-done 丢字段。
+          ...(framed.startedAt ? { startedAt: framed.startedAt } : {}),
+          ...(framed.startedAtText ? { startedAtText: framed.startedAtText } : {}),
+          ...(framed.endedAt ? { endedAt: framed.endedAt } : {}),
+          ...(framed.endedAtText ? { endedAtText: framed.endedAtText } : {}),
+          ...(framed.durationMs !== undefined ? { durationMs: framed.durationMs } : {}),
+          ...(framed.missing ? { missing: framed.missing } : {}),
+          ...(framed.acceptance ? { acceptance: framed.acceptance } : {}),
+          ...(framed.reloadInterrupted ? { reloadInterrupted: true } : {}),
+        }
+      if (pending !== undefined && pending.target === from) {
+        pending.resolve(value)
+        return
+      }
+      // 0.0.27 迟到回填：超时/断链后 invoke-done 到达，更新结果表与历史而非静默丢弃。
+      const late = this.lateWatchers.get(framed.callId)
+      if (late && late.target === from) {
+        this.lateWatchers.delete(framed.callId)
+        this.#rememberSettled(framed.callId, value)
+        this.audit?.record('invoke-late-settlement', { peer: from, callId: framed.callId })
+        try {
+          this.onLateResult?.({ callId: framed.callId, target: from, request: late.request, result: value })
+        } catch { /* 回填钩子容错 */ }
+      }
     }
   }
 
@@ -652,7 +891,7 @@ export class FederationDaemon {
       this.audit?.record('invoke-idempotent-replay', { peer: from, callId: request.callId, key })
       done(replay.ok, replay.ok
         ? (replay.result === undefined ? {} : { result: replay.result })
-        : { code: replay.code, ...timeFieldsOf(replay) })
+        : { code: replay.code, ...failureFieldsOf(replay) })
       return
     }
     if (key && this.idem.hasInflight(key)) {
@@ -669,7 +908,7 @@ export class FederationDaemon {
       if (after) {
         done(after.ok, after.ok
           ? (after.result === undefined ? {} : { result: after.result })
-          : { code: after.code, ...timeFieldsOf(after) })
+          : { code: after.code, ...failureFieldsOf(after) })
       } else {
         // 超时或首次结算异常：回固定码，不给对端留悬挂。
         done(false, { code: 'timeout' })
@@ -677,6 +916,7 @@ export class FederationDaemon {
       return
     }
     if (key && !this.idem.begin(key)) return
+    if (key) this.inboundKeys.set(request.callId, key)
 
     // 运行时权限：高危能力按模式判定；default 待审批按超时默认拒绝收敛，无人值守不永久挂起。
     const peerHighRisk = this.peerPermissions[from]?.highRiskGranted === true
@@ -690,6 +930,7 @@ export class FederationDaemon {
       })
       done(false, { code: 'capability-forbidden' })
       if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }); this.flushInflightWaiters(key) }
+      this.inboundKeys.delete(request.callId)
       return
     }
 
@@ -718,45 +959,58 @@ export class FederationDaemon {
           this.audit?.record('invoke-approval-timeout', { peer: from, callId: request.callId, key })
           done(false, { code: 'capability-forbidden' })
           if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }); this.flushInflightWaiters(key) }
+          this.inboundKeys.delete(request.callId)
           return
         }
       }
-      const result = await this.executor.run({ ...request, via: nextVia }, event => {
-        if (controller.signal.aborted) return // 取消后不再回传 chunk
-        // 进度旁路：采最近一段 chunk 文本（有界），供 invoke-status 查询展示。
-        if (event?.kind === 'chunk' && typeof event.text === 'string') {
-          const progress = this.taskProgress.get(request.callId)
-          if (progress) progress.lastText = event.text.slice(-200)
-        }
-        reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
-      }, controller.signal)
+      // 0.0.27 入站串行：同一目标侧同时只跑一个入站派活，杜绝并发 dispose 在途会话。
+      const result = await this.targetQueue.run(this.identity.id, () =>
+        this.executor.run({ ...request, via: nextVia }, event => {
+          if (controller.signal.aborted) return // 取消后不再回传 chunk
+          // 进度旁路：采最近一段 chunk 文本（有界），供 invoke-status 查询展示。
+          if (event?.kind === 'chunk' && typeof event.text === 'string') {
+            const progress = this.taskProgress.get(request.callId)
+            if (progress) progress.lastText = event.text.slice(-200)
+          }
+          reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
+        }, controller.signal))
       // 回执绝对时间（2026-12-21）：失败结果的时间在 result 顶层，成功在 result.result 内；
       // 两路都透传给派活方，不让 invoke-done 丢字段（幂等重放同样带时间）。
       const timeOnFailure = {
         startedAt: result.startedAt, startedAtText: result.startedAtText,
         endedAt: result.endedAt, endedAtText: result.endedAtText, durationMs: result.durationMs,
       }
+      const failureExtra = {
+        ...(result.missing ? { missing: result.missing } : {}),
+        ...(result.acceptance ? { acceptance: result.acceptance } : {}),
+        ...(result.reloadInterrupted ? { reloadInterrupted: true } : {}),
+      }
+      const settledRecord = result.ok
+        ? { ok: true, result: result.result, ...timeFieldsOf(result.result ?? {}) }
+        : { ok: false, code: result.code, ...timeOnFailure, ...failureExtra }
       if (key) {
-        this.idem.settle(key, result.ok
-          ? { ok: true, result: result.result, ...timeFieldsOf(result.result ?? {}) }
-          : { ok: false, code: result.code, ...timeOnFailure })
+        this.idem.settle(key, settledRecord)
         this.flushInflightWaiters(key)
       }
+      this.#rememberSettled(request.callId, settledRecord)
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: result.ok,
         ...(result.ok
           ? (result.result === undefined ? {} : { result: result.result })
-          : { code: result.code, ...timeOnFailure }),
+          : { code: result.code, ...timeOnFailure, ...failureExtra }),
       })
     } catch {
-      if (key) { this.idem.settle(key, { ok: false, code: 'runtime-error' }); this.flushInflightWaiters(key) }
+      const value = { ok: false, code: 'runtime-error' }
+      if (key) { this.idem.settle(key, value); this.flushInflightWaiters(key) }
+      this.#rememberSettled(request.callId, value)
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: false, code: 'runtime-error',
       })
     } finally {
       this.runningInbound.delete(request.callId)
+      this.inboundKeys.delete(request.callId)
       this.taskProgress.delete(request.callId)
     }
   }

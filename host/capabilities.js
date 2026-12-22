@@ -18,7 +18,45 @@ export const CAPABILITY_BASE = {
  * 本机 hello 上报的能力位——只增不撤，旧版本永不删除。
  * 升级某能力时追加 `base-v(N+1)`，不要重命名或移除已有的 `base-vN`。
  */
-export const ADVERTISED_CAPABILITIES = ['agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1']
+export const ADVERTISED_CAPABILITIES = [
+  'agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1',
+  // 0.0.27 契约门控（只增不撤）：dispatch-v2 = 0.0.26 新参数；
+  // dispatch-v3 = 严格验收 / 迟到核对 / 自动续接等 0.0.27 增强。
+  'dispatch-v2', 'dispatch-v3',
+]
+
+export const DISPATCH_V2_CAPABILITY = 'dispatch-v2'
+export const DISPATCH_V3_CAPABILITY = 'dispatch-v3'
+
+/**
+ * 按本次派活参数推导所需的能力位。
+ * 老对端不带这些能力位时，派活方据此返回 unsupported-capability 或显式降级，
+ * 不再让新参数在旧对端上被静默忽略。
+ */
+export function requiredCapsForDispatch(args) {
+  const caps = []
+  const a = args && typeof args === 'object' ? args : {}
+  if ((Array.isArray(a.attachments) && a.attachments.length)
+    || (Array.isArray(a.acceptance) && a.acceptance.length)
+    || (a.allowedEffects && a.allowedEffects !== 'full')
+    || (typeof a.sessionId === 'string' && a.sessionId.trim())) {
+    caps.push(DISPATCH_V2_CAPABILITY)
+  }
+  if (a.acceptanceStrict === true || a.reconcile === true) caps.push(DISPATCH_V3_CAPABILITY)
+  return caps
+}
+
+/**
+ * 派活前契约校验：返回 {ok, required, missing, hasProfile}。
+ * peerCaps 缺席（未 hello 完的老 peer）时 hasProfile=false，missing 列出全部所需能力位，
+ * 由派活方按 strictCapabilityGate 决定拒绝还是显式降级。
+ */
+export function checkDispatchFeatures(advertised, args) {
+  const required = requiredCapsForDispatch(args)
+  const hasProfile = Array.isArray(advertised) && advertised.length > 0
+  const missing = required.filter(cap => !capabilitySupported(advertised, cap))
+  return { ok: missing.length === 0, required, missing, hasProfile }
+}
 
 const BASE_RE = /^[a-z0-9-]+$/
 

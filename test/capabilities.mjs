@@ -6,11 +6,15 @@ import {
   parseCapability,
   capabilitySupported,
   advertiseFor,
+  checkDispatchFeatures,
+  requiredCapsForDispatch,
 } from '../host/capabilities.js'
 
 // === 基线常量 ===
 assert.deepEqual(CAPABILITY_BASE, { AGENT: 'agent', FILE: 'file', ROOM: 'room', ECHO: 'echo', STATUS: 'status' })
-assert.deepEqual(ADVERTISED_CAPABILITIES, ['agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1'])
+assert.deepEqual(ADVERTISED_CAPABILITIES, [
+  'agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1', 'dispatch-v2', 'dispatch-v3',
+])
 
 // === versionedCapability：正常 / 非法 ===
 assert.equal(versionedCapability('agent'), 'agent-v1')
@@ -60,5 +64,17 @@ assert.equal(versionedCapability('status'), 'status-v1')
 assert.deepEqual(advertiseFor(['status']), ['status-v1'])
 assert.equal(capabilitySupported(['status-v1'], 'status-v1'), true)
 assert.equal(capabilitySupported(['status-v1'], 'status-v2'), false)
+
+// === 0.0.27 派活契约门控：新参数按能力位校验，不再静默忽略 ===
+const peer0026 = ['agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1', 'dispatch-v2']
+const peer0025 = ['agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1']
+assert.deepEqual(requiredCapsForDispatch({ prompt: 'x' }), [])
+assert.deepEqual(requiredCapsForDispatch({ sessionId: 'fed-1', allowedEffects: 'read-only' }), ['dispatch-v2'])
+assert.deepEqual(requiredCapsForDispatch({ acceptance: ['ok'], acceptanceStrict: true }), ['dispatch-v2', 'dispatch-v3'])
+assert.equal(checkDispatchFeatures(ADVERTISED_CAPABILITIES, { acceptanceStrict: true, reconcile: true }).ok, true)
+assert.deepEqual(checkDispatchFeatures(peer0026, { acceptance: ['ok'], acceptanceStrict: true }).missing, ['dispatch-v3'])
+assert.deepEqual(checkDispatchFeatures(peer0025, { allowedEffects: 'read-only' }).missing, ['dispatch-v2'])
+assert.equal(checkDispatchFeatures(peer0025, { prompt: 'x' }).ok, true)
+assert.equal(checkDispatchFeatures(undefined, { sessionId: 'fed-1' }).hasProfile, false)
 
 console.log('capabilities: all assertions passed')

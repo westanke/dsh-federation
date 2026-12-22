@@ -150,3 +150,17 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **每 target 串行队列**：`federation_dispatch` 工具层按 target 串行（有界，每 target 最多 8 个待执行），避免并发派活 dispose 在途会话；REST `/federation/invoke/batch` 不经过该工具层，合法 batch 并发语义不变。
 
 回归 `test/third-batch.mjs`（新增：附件元数据/白名单、acceptance 解析、read-only 禁写、串行队列、结果索引）。
+
+### 第四批：全量可靠性修正（0.0.27 未发布）
+
+对照本机与 win10 的 5 次派活记录和 0.0.26 源码，修「活干完、回执丢」与契约缺口；wire 只增字段与新帧，能力位只增不撤。
+
+- **HMR/卸载在途收尾**：`daemon.close(reason)` 接受 `reload-interrupted`；ctx.effect 卸载时把在途 outbound 结算写 `onSettled`（落 `var/federation-results`）并返回固定码 `reload-interrupted`，入站 `idem.begin` 的任务同步在幂等表落 `reload-interrupted`，对端重放不再悬挂。
+- **结算落盘 + 迟到回填（新帧）**：`idempotencyDir` 默认 `var/federation-idem`、`invokeStoreDir` 默认 `var/federation-invoke`、`resultStoreDir` 默认 `var/federation-results`（显式 `'none'` 才禁用）；所有派活（含 `wait:true` 同步派发、超时、重载中断）统一写结果表。daemon 新增有界 `lateWatchers`（TTL 30 分钟），超时后到达的 `invoke-done` 触发 `onLateResult` 回填；新增 `invoke-reconcile` / `invoke-reconcile-resp` 按 `callId` / `idempotencyKey` 查对端幂等表与已结算缓存，无需重派；新增 `invoke-results-query` / `invoke-results-resp` 回最近结算索引（不含正文防超帧）。`invoke-done` 失败分支新增 `missing` / `acceptance` / `reloadInterrupted` 字段。入口：`federation_result {reconcile:true|history:true}`、`federation_tasks {includeRemote:true}`。
+- **串行队列下移入站层**：`createTargetQueue` 抽到 `host/target-queue.js`；出站按 `target` 在 `daemon.invoke` 排队，入站按本机身份单键串行执行 `executor.run`，统一覆盖工具层、REST `/invoke`、`/invoke/batch`、`/invoke/stream`、@成员快捷派活。**契约变化**：REST batch 同 target 由并发改为串行（这是消除并发 dispose 的必要修正）；`invoke-status` / `invoke-reconcile` 等查询帧不排队；满队列回固定码 `busy`。
+- **会话续接与跨节点任务板**：`recentSessions` 落盘 `var/federation-sessions.json`，同 target 未显式给 `sessionId` 时自动复用最近 `fed-` 会话（`autoResumeSession:false` 可关）；结果表启动时从 `index.json` 回放；任务板合并本机在途/结果表/invokeStore 失败历史与在线 peer 的在途、最近结算索引。
+- **严格验收**：`acceptanceStrict:true` 经 `params.fedAcceptanceStrict` 传对端，`validateAcceptance` 要求全部字段存在且非空，否则返回固定码 `acceptance-incomplete` + `missing`，不再 `ok:true`。
+- **副作用分级与 fail-closed**：`profile-write` 在 deny 集追加 `plugin_manager` / `install_bundle` / `adb_sh` 等越界工具；`installFedExecutionGuards` 在 `tools.restrict` 缺席时返回 `degraded`，非 `full` 授权直接收敛为 `capability-forbidden` 并写审计 `fed-guard-degraded`（`allowGuardDegradation:true` 可显式放宽）。
+- **契约能力门控与时钟统一**：hello 能力位追加 `dispatch-v2`（0.0.26 新参数）与 `dispatch-v3`（严格验收/主动核对），只增不撤；`checkDispatchFeatures` 在派活前校验，严格模式回 `unsupported-capability` + `missing`，默认显式降级并标 `capabilityDegraded`。回执主时间 `startedAt`/`endedAt`/`durationMs` 统一取发起端时钟，对端时间另放 `remoteStartedAt`/`remoteEndedAt`（跨主机时钟不同步时不误判时序）。
+
+回归 `test/reliability-fixes.mjs`（7 项全覆盖）+ `test/capabilities.mjs` + `test/third-batch.mjs`；`npm run check` 全绿。完整调查见工作区 `调查报告-dsh-federation全量缺陷与修正报告-20261222.md`。

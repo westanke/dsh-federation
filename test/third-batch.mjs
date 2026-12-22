@@ -71,7 +71,7 @@ try {
   assert.deepEqual(order, ['start-1'], '同 target 第 2 个必须等第 1 个完成')
   assert.equal(q.stats('B').depth, 2)
   const full = await q.run('B', async () => 3)
-  assert.equal(full.code, 'runtime-error', '超过每 target 上限应回固定码')
+  assert.equal(full.code, 'busy', '超过每 target 上限应回固定码 busy')
   assert.equal(full.text, 'target queue full')
   const other = await q.run('C', async () => 4)
   assert.equal(other, 4, '不同 target 不受阻塞')

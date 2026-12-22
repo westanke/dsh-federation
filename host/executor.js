@@ -58,6 +58,10 @@ const FAILURE_CODES = new Set([
   'federation-unavailable',
   'timeout',
   'cancelled',
+  // 0.0.27：严格验收未通过 / 对端能力不足 / 插件重载中断。
+  'acceptance-incomplete',
+  'unsupported-capability',
+  'reload-interrupted',
 ])
 
 const CONTEXT_MAX_MESSAGES = 20
@@ -99,19 +103,51 @@ export const FED_READ_ONLY_DENIED = [
   'write', 'edit', 'apply_patch', 'bash', 'shell', 'exec',
   'schedule_create', 'schedule_edit', 'workflow', 'subagent', 'subagent_fork',
 ]
+/** profile-write 额外禁用的越界工具（0.0.27）：禁装包/禁改全局配置/禁停宿主进程。 */
+export const FED_PROFILE_WRITE_DENIED = [
+  'plugin_manager', 'install_bundle', 'remove_bundle', 'set_version_exemption',
+  'adb_app', 'adb_sh', 'adb_action', 'open_remote_access', 'open_tunnel_config',
+]
 export const ALLOWED_EFFECTS = ['read-only', 'profile-write', 'full']
+
 export function deniedToolsFor(allowedEffects) {
-  return allowedEffects === 'read-only'
-    ? [...new Set([...FED_DENIED_TOOLS, ...FED_READ_ONLY_DENIED])]
-    : FED_DENIED_TOOLS
-}
-function installFedExecutionGuards(agent, allowedEffects) {
-  const actx = agent?.ctx
-  if (!actx) return
-  try { actx.tools?.restrict?.({ deny: deniedToolsFor(allowedEffects) }) } catch { /* 服务缺席时降级为 FED_GUARD + 工具层守卫 */ }
-  for (const name of FED_SUPPRESSED_SECTIONS) {
-    try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 同上 */ }
+  if (allowedEffects === 'read-only') {
+    return [...new Set([...FED_DENIED_TOOLS, ...FED_READ_ONLY_DENIED])]
   }
+  if (allowedEffects === 'profile-write') {
+    return [...new Set([...FED_DENIED_TOOLS, ...FED_PROFILE_WRITE_DENIED])]
+  }
+  return FED_DENIED_TOOLS
+}
+
+/**
+ * 安装派活会话硬守卫（0.0.27 fail-closed）。
+ * restrict 缺席时不再静默降级为仅 prompt 约束：非 full 授权直接返回 degraded=true，
+ * 由 executor 收敛为 capability-forbidden 并写审计；full 授权仍保持兼容。
+ */
+export function installFedExecutionGuards(agent, allowedEffects, { allowGuardDegradation = false } = {}) {
+  const actx = agent?.ctx
+  const restrict = actx?.tools?.restrict
+  if (typeof restrict !== 'function') {
+    if (allowedEffects !== 'full' && !allowGuardDegradation) {
+      return { installed: false, degraded: true, reason: 'tools.restrict unavailable' }
+    }
+    return { installed: false, degraded: true, reason: 'tools.restrict unavailable (allowed)' }
+  }
+  let installed = false
+  try {
+    restrict({ deny: deniedToolsFor(allowedEffects) })
+    installed = true
+  } catch (err) {
+    if (allowedEffects !== 'full' && !allowGuardDegradation) {
+      return { installed: false, degraded: true, reason: `tools.restrict failed: ${err?.message || 'error'}` }
+    }
+    return { installed: false, degraded: true, reason: 'tools.restrict failed (allowed)' }
+  }
+  for (const name of FED_SUPPRESSED_SECTIONS) {
+    try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 引导段缺席容错 */ }
+  }
+  return { installed, degraded: !installed, reason: installed ? '' : 'systemPrompt.section unavailable' }
 }
 
 /** ISO 8601 绝对时间（无参=当前时刻）；回执用，替代只给耗时秒数。 */
@@ -220,6 +256,25 @@ export function extractAcceptance(text, fields) {
 }
 
 /**
+ * 严格验收（0.0.27）：acceptance 为 null 或任一字段缺失/为空都视为未完成。
+ * 返回 {ok, missing, acceptance}；acceptance 本身不是完成条件，只有 ok:true 才是。
+ */
+export function validateAcceptance(acceptance, fields) {
+  const names = (Array.isArray(fields) ? fields : [])
+    .filter(f => typeof f === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(f)).slice(0, 32)
+  if (!names.length) return { ok: true, missing: [], acceptance: acceptance ?? {} }
+  const obj = acceptance && typeof acceptance === 'object' ? acceptance : {}
+  const missing = names.filter(name => {
+    if (!Object.prototype.hasOwnProperty.call(obj, name)) return true
+    const v = obj[name]
+    return v === null || v === undefined || v === ''
+      || (Array.isArray(v) && v.length === 0)
+      || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0)
+  })
+  return { ok: missing.length === 0, missing, acceptance: obj }
+}
+
+/**
  * 构造真实 agent 执行器。
  * @param ctx Cordis Context（插件 apply 的 ctx），需能拿到 agentLoop / agentPresets。
  * @param options { provider, model, reasoningEffort?, cwd?, timeoutMs?, capabilities? }
@@ -291,7 +346,10 @@ export function createAgentExecutor(ctx, options = {}) {
   // 同会话切换（用户 2026-12-21 追加）：回退复用 state.agent，用内核 agent.model.select()
   // 在当前会话切模型 + followup 重投同一任务；sessionId 全程固定，绝不新开会话。
   // 不在此处 emit：由 run 的成功分支统一 emit，避免失败重试留下重复正文。
-  async function attempt(selection, state, { prompt, contextText, signal, fedAttachments, fedAcceptance, fedAllowedEffects }) {
+  async function attempt(selection, state, {
+    prompt, contextText, signal, fedAttachments, fedAcceptance, fedAcceptanceStrict,
+    fedAllowedEffects, onGuardFailure, allowGuardDegradation,
+  }) {
     const { provider, model, reasoningEffort } = selection
     const modelSelection = {
       provider,
@@ -310,7 +368,10 @@ export function createAgentExecutor(ctx, options = {}) {
     if (fedAllowedEffects && fedAllowedEffects !== 'full') {
       extra += fedAllowedEffects === 'read-only'
         ? '\n\n【副作用授权】read-only：仅只读审查，禁止写文件、安装软件、改配置、启停服务。'
-        : '\n\n【副作用授权】profile-write：允许在隔离 profile 内安装/重载，禁止越界改动。'
+        : '\n\n【副作用授权】profile-write：允许在隔离 profile 内安装/重载，禁止越界改动：禁装系统包、禁改全局配置、禁停宿主进程、禁改插件管理器。'
+    }
+    if (fedAcceptanceStrict && Array.isArray(fedAcceptance) && fedAcceptance.length) {
+      extra += '\n\n【严格验收】上述 JSON 字段全部必填且不得为空；任一缺失将整单判为 acceptance-incomplete。'
     }
     const messageText = FED_GUARD + extra + (contextText
       ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
@@ -345,7 +406,14 @@ export function createAgentExecutor(ctx, options = {}) {
         // 把链挂到 agent，工具层派活时读它续传；挂不上（冻结对象）只降级，不影响主流程。
         try { state.agent.federationVia = state.via.slice() } catch { /* 降级 */ }
         // 派活会话屏蔽内核引导段 + 隐藏/禁用续跑与再派活工具（A1/A2 硬守卫）。
-        installFedExecutionGuards(state.agent, fedAllowedEffects)
+        // 0.0.27 fail-closed：非 full 授权且硬守卫不可用时拒绝执行，不静默降级为纯 prompt 约束。
+        const guard = installFedExecutionGuards(state.agent, fedAllowedEffects, { allowGuardDegradation })
+        if (guard.degraded) {
+          try { onGuardFailure?.('fed-guard-degraded', { reason: guard.reason, allowedEffects: fedAllowedEffects }) } catch { /* 审计容错 */ }
+          if (fedAllowedEffects !== 'full' && !allowGuardDegradation) {
+            return { outcome: { ok: false, code: 'capability-forbidden' }, retryable: false }
+          }
+        }
       } catch {
         return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
       }
@@ -495,13 +563,28 @@ export function createAgentExecutor(ctx, options = {}) {
             prompt, contextText, signal,
             fedAttachments: params.fedAttachments,
             fedAcceptance: params.fedAcceptance,
+            fedAcceptanceStrict: params.fedAcceptanceStrict === true,
             fedAllowedEffects: ALLOWED_EFFECTS.includes(params.fedAllowedEffects) ? params.fedAllowedEffects : 'full',
+            onGuardFailure: options.onGuardFailure,
+            allowGuardDegradation: options.allowGuardDegradation === true,
           })
           lastOutcome = outcome
           if (outcome.ok) {
             // 只在成功时 emit 正文（失败尝试不 emit，避免重复内容）。
             const text = outcome.result.text
             const acceptance = extractAcceptance(text, params.fedAcceptance)
+            // 0.0.27 严格验收：字段缺失/为空直接判未完成，不让「报告已发送」这类交付物蒙混过关。
+            if (params.fedAcceptanceStrict === true
+              && Array.isArray(params.fedAcceptance) && params.fedAcceptance.length) {
+              const check = validateAcceptance(acceptance, params.fedAcceptance)
+              if (!check.ok) {
+                return stamp({
+                  ok: false, code: 'acceptance-incomplete',
+                  missing: check.missing,
+                  ...(check.acceptance && Object.keys(check.acceptance).length ? { acceptance: check.acceptance } : {}),
+                })
+              }
+            }
             const chunkSize = 240
             for (let j = 0; j < text.length; j += chunkSize) {
               if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })

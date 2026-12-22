@@ -24,7 +24,10 @@
     modelChain: []          # 有序模型回退链 [{provider,model,reasoningEffort?}]，第 1 个主模型不可用自动切下一个；空=单模型/宿主默认
     cwd: ''                 # 派活会话的工作目录；留空取宿主默认工作目录，再兜底进程 cwd（务必明确，勿落 _no-cwd）
     timeoutMs: 90000
-    idempotencyDir: ''      # 幂等键持久化目录；留空=纯内存；非空=JSONL 落盘（借鉴 ds-harness-remote，失败也落表）
+    idempotencyDir: ''      # 幂等键持久化目录；默认 var/federation-idem；显式 'none' 才禁用（失败也落表）
+    invokeStoreDir: ''      # 派活历史；默认 var/federation-invoke；'none' 禁用
+    resultStoreDir: ''      # 结果表；默认 var/federation-results
+    allowGuardDegradation: false  # 非 full 授权且内核 tools.restrict 缺席时 fail-closed；true 可显式放宽
     idempotencyMaxLines: 1000
     idempotencyTtlMs: 600000
     permissionMode: default # default|auto|full-access|bypass；默认高危需审批+超时拒绝
@@ -157,6 +160,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 |---|---|---|
 | 装配 | `index.js` | apply：起 daemon/transport/executor，注册 REST + `systemPrompt.section`（成员清单）+ `federation_dispatch` 工具，`ctx.effect` 清理 |
 | 执行器 | `host/executor.js` | 用 `ctx.agentLoop` 真跑 agent，不依赖任何桥设施 |
+| 串行队列 | `host/target-queue.js` | 每 target 有界串行工厂，daemon 出站/入站共用，覆盖全部派活入口 |
 | daemon | `host/daemon.js` | 状态机：hello/peers/invoke/room，入站去重 + 固定码 |
 | 幂等键 | `host/idempotency.js` | 入站 invoke 的 `idempotencyKey` 去重，成功/失败都落表，JSONL 持久化（借鉴 ds-harness-remote，失败也落表） |
 | 版本化能力位 | `host/capabilities.js` | `agent-v1`/`file-v1` 等 `<能力>-vN` 只增不撤，hello 上报 + 派活前协商，裸名兼容旧版 |
@@ -210,6 +214,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **第三批架构改进（2026-12-22，0.0.26）**：只增字段、不改 wire 语义。`federation_dispatch` 增 `attachments`（派前分片送达、帧内只带元数据、回执带 artifactRefs）、`acceptance`（结构化验收 JSON 解析）、`allowedEffects`（read-only 动态禁写类工具）；`federation_result` 可按 `idempotencyKey`/`sessionId` 检索落盘索引；每 target 串行队列 `createTargetQueue`（仅 dispatch 工具层，REST batch 并发不变）。协议与 typedef 见 `docs/DETAIL.md` / `host/transport.js` / `host/types.js`；回归 `test/third-batch.mjs`，`npm run check` 全绿（78 处 PASS）。issue 本地留档 `调查报告/issue-本地留档-第三批架构改进-20261222.md`。
 - **第二批工具能力补齐（2026-12-22，0.0.26）**：`federation_file` 新增只读 `read`（按安全文件名读已收 ≤64KB UTF-8 文本，返回 text，超限/非文本/不存在回固定码）；hello / peers 画像新增 `dshVersion`、`pluginVersion`、`permissionMode`、`fedDeniedTools`（只含版本号与工具名，不含路径/IP/令牌）；`federation_dispatch` 暴露可选 `sessionId` 透传 `params.sessionId` 复用内核续接能力。回归 `test/conversation-tools.mjs` / `test/member-environment.mjs` / `test/background-dispatch.mjs`，`npm run check` 全绿（77 处 PASS）。issue 本地留档 `调查报告/issue-本地留档-第二批工具能力补齐-20261222.md`。
 - **对照 win10 执行反馈修引导（2026-12-22，0.0.25）**：按 `fed-exec-feedback-win10.md`（dsh-win10 58 个 fed-* 会话）以工具描述修正当前仍存在的引导问题：`federation_file` 描述与 path 参数列出允许 roots（会话 cwd / 配置默认目录 / 文件接收目录），说明 Downloads/Desktop 等绝对路径需先复制进 cwd；`federation_dispatch` 描述加长任务用 `wait:false` + `federation_status` 轮询、派活前核对目标状态、避免同 target 并发（内核层新任务会 dispose 在途会话，插件不硬拒绝以保 batch `['B','B']` 语义）。纯文案，`npm run check` 全绿（77 处 PASS）。issue 本地留档 `调查报告/issue-本地留档-win10反馈对照修复-20261222.md`。
+- **全量可靠性修正（2026-12-22，0.0.27 未发布）**：按双方 5 次派活记录合并报告修 7 项核心缺陷。①HMR/卸载在途收尾 `reload-interrupted` 并落盘；②幂等/历史/结果表默认落盘 `var/`，所有派活含 `wait:true` 超时入结果表，`lateWatchers` + `invoke-reconcile` 补回迟到结算；③串行队列下移 daemon 入站层（REST batch 同 target 改串行，进度查询不排队，满队列 `busy`）；④会话自动续接与跨节点任务板（`invoke-results-query` 索引帧、`index.json` 重启回放）；⑤`acceptanceStrict` 严格验收；⑥`profile-write` 分级与 fail-closed 守卫；⑦`dispatch-v2`/`dispatch-v3` 能力门控与发起端时钟统一。新增 `host/target-queue.js`、4 个新帧（见 `docs/DETAIL.zh.md`）、`test/reliability-fixes.mjs`；`npm run check` 全绿。完整报告见工作区 `调查报告-dsh-federation全量缺陷与修正报告-20261222.md`。
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 ## 历史
