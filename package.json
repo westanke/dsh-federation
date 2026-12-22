@@ -1,6 +1,6 @@
 {
   "name": "dsh-federation",
-  "version": "0.0.23",
+  "version": "0.0.24",
   "private": false,
   "type": "module",
   "description": "Self-contained DSH plugin: federation dispatch, messaging and file transfer across DSH servers",
@@ -12,13 +12,13 @@
     "iroh",
     "cross-host"
   ],
-  "homepage": "https://gitee.com/westanke/dsh-federation#readme",
+  "homepage": "https://github.com/westanke/dsh-federation#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://gitee.com/westanke/dsh-federation.git"
+    "url": "git+https://github.com/westanke/dsh-federation.git"
   },
   "bugs": {
-    "url": "https://gitee.com/westanke/dsh-federation/issues"
+    "url": "https://github.com/westanke/dsh-federation/issues"
   },
   "exports": {
     ".": "./index.js",

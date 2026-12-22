@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.0.23 (未发布)
+## 0.0.24 (2026-12-22)
+
+- **npm 仓库映射对齐 GitHub**（2026-12-22 用户「改」）：`package.json` 的 `homepage` / `repository` / `bugs` 由 Gitee 改为 `https://github.com/westanke/dsh-federation`，让各插件市场按 npm 包元数据反查 GitHub 源码时能对上；Gitee 主仓与 AtomGit 备仓不变，README 与功能零改动。同步更正 0.0.23 发布状态。
+
+## 0.0.23 (2026-12-22)
 
 - **团队成员管理与任务板**（2026-12-22 用户「做」→「加可视化」）：把在线对端当本机智能团队成员管理。①新增 `federation_team`（list/set/remove）：角色/职责是本机视角【本机设置】，有界 64 条，落盘 `var/federation-team.json`（可配 `teamStoreDir`），不跨主机同步；②`federation-peers` system prompt 对每个成员追加 `role`/职责，让本地 agent 知道派给谁；③新增 `federation_tasks` 任务板：合并 `daemon.statusSnapshot()` 在途任务与 `asyncResults` 已完成结果，按 `callId`/`peer`/`role`/`status` 过滤；④`federation_team`/`federation_tasks` 加入派活会话 `FED_DENIED_TOOLS`，防被派活方反向管理；⑤面板顶部「智能团队」可视化成员卡（角色/职责编辑）+ 任务板；输入框工具行与输入框下方状态条统一 `border-radius:999px` 胶囊样式，浮层带角色徽章与任务板；本机管理面新增 `/federation/team` 与 `/federation/tasks`。新增 `test/team-management.mjs` + `test/team-ui-api.mjs`，`npm run check` 全绿（46 套 e2e 退出码 0）。issue 本地留档 `调查报告/issue-本地留档-团队成员管理与任务板-20261222.md`。
 
