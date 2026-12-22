@@ -25,24 +25,21 @@ assert.ok(clientText.includes("setCfgField('cwd'"), '工作目录应可编辑')
 // 真正加载模块并渲染设置面板。
 let captured = null
 globalThis.window = { __ModuleLoader__: { load: mod => { captured = mod } } }
-// FederationPanel 函数体引用了自由变量 open（浏览器里是 window.open，truthy）；Node 无此全局，
-// 补一个占位避免渲染时 ReferenceError（这是既有代码语义，非本测试关注点）。
-globalThis.open = () => {}
 await import('../client.js')
 
-// mock React：按 FederationPanel 的 useState 声明顺序喂值，把 tab 设为 'settings'、cfg 设为非空，
+// mock React：按 FederationPanel 的 useState 声明顺序喂值，cfg 设为非空，
 // 让设置面板整棵 JSX 真正执行（抓括号/字段遗漏/运行时错误）。
-// 声明顺序见 client.js:245-271：localeId,peers,available,target,prompt,contextText,modelText,busy,out,tab,
-// messages,roomText,roomTarget,files,filePath,fileOut,fileBusy,cfg,cfgDraft,cfgSecrets,cfgBusy,cfgOut,
-// modelCatalog,modelChainDraft,irohPlatform,irohBusy,irohOut。
+// 面板已改为只留设置页、无 tab；声明顺序见 client.js FederationPanel：
+// 0 localeId,1 peers,2 available,3 cfg,4 cfgDraft,5 cfgSecrets,6 cfgBusy,7 cfgOut,
+// 8 modelCatalog,9 modelChainDraft,10 irohPlatform,11 irohBusy,12 irohOut。
 const cfgValue = { editable: { peerId: 'node-a', cwd: '/media/wangke/OFFICE/workspace' },
   secrets: {}, auto: { cwdSource: { value: '/media/wangke/OFFICE/workspace', source: 'config' } },
   irohDownload: { platforms: [{ platform: 'linux', arch: 'x64' }], installed: false } }
 const stateByIndex = {
-  1: [], 2: false, 3: '', 4: '', 5: '', 6: '', 7: false, 8: null, 9: 'settings',
-  10: [], 11: '', 12: '', 13: [], 14: '', 15: null, 16: false, 17: cfgValue,
-  18: { peerId: 'node-a', cwd: '/media/wangke/OFFICE/workspace', listenHost: '127.0.0.1' },
-  19: {}, 20: false, 21: null, 22: { available: false, groups: [] }, 23: [], 24: '', 25: false, 26: null,
+  1: [], 2: true, 3: cfgValue,
+  4: { peerId: 'node-a', cwd: '/media/wangke/OFFICE/workspace', listenHost: '127.0.0.1' },
+  5: {}, 6: false, 7: null, 8: { available: false, groups: [] }, 9: [],
+  10: '', 11: false, 12: null,
 }
 let stateIdx = 0
 const React = {

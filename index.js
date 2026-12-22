@@ -528,6 +528,15 @@ export function apply(ctx, config = {}) {
     audit,
     logger: msg => ctx.logger?.info?.(msg),
   })
+  // 文件发送路径白名单（S1）：path 只能落在工作区 cwd / 配置的 cwd / 接收目录，
+  // 堵住任意本地文件外传。REST 与会话工具 federation_file 共用同一判据，避免两处漂移。
+  const fileSendRoots = [
+    configuredCwd, hostDefaultCwd, fileTransfer.dir,
+  ].filter(r => typeof r === 'string' && r).map(r => path.resolve(r))
+  const isFileSendAllowed = p => fileSendRoots.some(root => {
+    const rel = path.relative(root, p)
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  })
 
   const daemon = new FederationDaemon({
     identity: {
@@ -863,6 +872,138 @@ export function apply(ctx, config = {}) {
           return res.ok
             ? { ok: true, tasks: res.tasks, at: res.at }
             : { ok: false, code: res.code ?? 'runtime-error', tasks: [] }
+        },
+      }))
+      // 房间广播（原面板「房间」tab）：send 走 daemon.roomSend 帧、list 读 roomStore。
+      // 走帧不走 REST，符合「新能力优先帧」；失败只回固定码，不回显路径/主机信息。
+      offs.push(scope.tools.register({
+        name: 'federation_room',
+        description: 'Send a broadcast message to all online federated peers, or list recent room messages. Use this when the user wants to announce something to the whole federation network.',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['send', 'list'], description: 'send = broadcast a message; list = read recent messages.' },
+            text: { type: 'string', description: 'Message text (required for send).' },
+            target: { type: 'string', description: 'Optional peer id: send only to this peer instead of broadcasting.' },
+            roomId: { type: 'string', description: 'Optional room id; defaults to "default".' },
+            limit: { type: 'number', description: 'Optional max messages to return for list.' },
+          },
+          required: ['action'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              code: { type: 'string' },
+              messages: { type: 'array', items: { type: 'object' } },
+              sequence: { type: 'number' },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? (Array.isArray(value.messages)
+                ? (value.messages.length
+                  ? value.messages.map(m => `- ${m.peerId || m.name || '?'} · ${m.text}`).join('\n')
+                  : '(暂无房间消息)')
+                : `已广播 (序号 ${value.sequence ?? '?'})`)
+              : `room failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          const action = typeof args?.action === 'string' ? args.action.trim() : ''
+          const roomId = typeof args?.roomId === 'string' && args.roomId.trim() ? args.roomId.trim() : 'default'
+          if (action === 'send') {
+            const text = typeof args?.text === 'string' ? args.text.trim() : ''
+            if (!text) return { ok: false, code: 'invalid-params' }
+            const target = typeof args?.target === 'string' && args.target.trim() ? args.target.trim() : undefined
+            const res = await daemon.roomSend({ roomId, text, ...(target ? { target } : {}) })
+            if (!res.ok) return { ok: false, code: res.code ?? 'runtime-error' }
+            pushRoom(res.message)
+            return { ok: true, sequence: res.message?.sequence }
+          }
+          if (action === 'list') {
+            const limit = Number.isFinite(args?.limit) ? Math.max(1, Math.min(200, args.limit)) : 200
+            const messages = roomStore.read(roomId, limit)
+            return { ok: true, messages: Array.isArray(messages) ? messages : [] }
+          }
+          return { ok: false, code: 'invalid-params' }
+        },
+      }))
+      // 跨主机文件传输（原面板「文件」tab）：send 走 fileTransfer.send 帧、list/remove 读接收目录。
+      // 复用外层 isFileSendAllowed 路径白名单 + fileTransfer 的体积上限/文件名安全，失败不回显路径。
+      offs.push(scope.tools.register({
+        name: 'federation_file',
+        description: 'Send a local file to a federated peer, list received files, or remove a received file. Local send path must be inside the workspace/cwd; received files land in the configured file transfer directory.',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['send', 'list', 'remove'], description: 'send = send a local file; list = received files; remove = delete a received file.' },
+            target: { type: 'string', description: 'Peer id (required for send).' },
+            path: { type: 'string', description: 'Local file path to send (required for send); must be inside an allowed root.' },
+            name: { type: 'string', description: 'Optional display name for send, or file name for remove.' },
+          },
+          required: ['action'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              code: { type: 'string' },
+              files: { type: 'array', items: { type: 'object' } },
+              name: { type: 'string' },
+              size: { type: 'number' },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? (Array.isArray(value.files)
+                ? (value.files.length
+                  ? value.files.map(f => `- ${f.name} · ${Math.round((f.size || 0) / 1024)}KB · ${f.from || '?'}`).join('\n')
+                  : '(暂无收到的文件)')
+                : `已发送 ${value.name || ''}${value.size ? ` (${Math.round(value.size / 1024)}KB)` : ''}`)
+              : `file failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          const action = typeof args?.action === 'string' ? args.action.trim() : ''
+          if (action === 'list') {
+            const files = await fileTransfer.list()
+            return { ok: true, files: Array.isArray(files) ? files : [] }
+          }
+          if (action === 'remove') {
+            const name = typeof args?.name === 'string' ? args.name.trim() : ''
+            if (!name) return { ok: false, code: 'invalid-params' }
+            const ok = await fileTransfer.remove(name)
+            return ok ? { ok: true } : { ok: false, code: 'not-found' }
+          }
+          if (action === 'send') {
+            const target = typeof args?.target === 'string' ? args.target.trim() : ''
+            const filePath = typeof args?.path === 'string' ? args.path.trim() : ''
+            if (!target || !filePath) return { ok: false, code: 'invalid-params' }
+            const p = path.resolve(filePath)
+            if (!isFileSendAllowed(p)) return { ok: false, code: 'invalid-params' }
+            let content
+            try {
+              content = await fsReadFile(p)
+            } catch { return { ok: false, code: 'not-found' } }
+            if (!Buffer.isBuffer(content)) return { ok: false, code: 'invalid-params' }
+            if (content.length > fileTransfer.maxFileBytes) return { ok: false, code: 'payload-too-large' }
+            const name = typeof args?.name === 'string' && args.name.trim()
+              ? args.name.trim() : path.basename(p)
+            const res = await fileTransfer.send({ target, name, content })
+            return res.ok
+              ? { ok: true, name: res.name || name, size: content.length }
+              : { ok: false, code: res.code ?? 'runtime-error' }
+          }
+          return { ok: false, code: 'invalid-params' }
         },
       }))
     }
@@ -1221,14 +1362,7 @@ export function apply(ctx, config = {}) {
     })
 
     // 跨主机文件传输：本机路径（或 base64 小内容）→ 对端；另给接收目录的读/删/取消。
-    // S1：path 只能落在允许根内（工作区 cwd / 配置的 cwd / 接收目录），堵住任意本地文件外传。
-    const fileSendRoots = [
-      configuredCwd, hostDefaultCwd, fileTransfer.dir,
-    ].filter(r => typeof r === 'string' && r).map(r => path.resolve(r))
-    const isFileSendAllowed = p => fileSendRoots.some(root => {
-      const rel = path.relative(root, p)
-      return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-    })
+    // S1 路径白名单 isFileSendAllowed 见外层（与会话工具 federation_file 共用）。
     const offFileSend = ctx.webServer.register({
       kind: 'exact', path: '/federation/file/send',
       handler: async (req, res) => {

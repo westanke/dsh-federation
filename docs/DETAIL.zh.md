@@ -1,18 +1,18 @@
 ![插件页的联邦网络 tab](preview.svg)
 
-在 DSH 插件页（ Plugins ）注册一个独立的「联邦网络」tab（root scope，不随会话切换消失）：状态点 + 节点数量 + 四个分区（派活 / 房间 / 文件 / 设置）直接铺开。列出已连接的 DSH 节点，选中一个、输入任务、点「派活」即可让对端的 DSH agent 真正执行，结果直接显示在面板里。
+在 DSH 插件页（ Plugins ）注册一个独立的「联邦网络」tab（root scope，不随会话切换消失）：**面板只保留设置页**——派活 / 房间 / 文件都由会话页承担（人类都在会话里派活，不在面板操作）。面板顶部显示状态点 + 节点数量，下面直接铺开设置内容。
 
 未配置联邦 daemon 时（缺少 peerId），面板显示「未启用」，不展示任何虚构节点。`listenPort` 留空或 0 会自动取默认 43010，不必手填。
 
 配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设唯一 peerId，两端必须一致的项（共享密钥 / 传输模式 / 会合方式 / 房间码 / Git 平台与仓库）对齐，本机项（端口 / 名单）各自设置，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。面板顶部有整段「联机规则」人话说明，每个字段按【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标注。关闭插件后该 tab 消失，其余页面不受影响。
 
-> **为什么入口是插件页 tab、状态胶囊分两处显示**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在完整面板放 root scope 的 `plugins.tab`（插件页独立 tab），不受会话切换影响。状态胶囊按用户要求分两处显示：输入框工具行 `conversation.input.left`（模型选择器之前）放精简版（状态点 + 纯节点数，少占字符），输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」）。两处都是纯展示、共用同一份在线数据，新会话重建最多丢数字，不影响派活面板。详见 `调查报告/` 下相关记录。
+> **为什么入口是插件页 tab、状态胶囊分两处显示**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在设置面板放 root scope 的 `plugins.tab`（插件页独立 tab），不受会话切换影响。状态胶囊按用户要求分两处显示：输入框工具行 `conversation.input.left`（模型选择器之前）放**可点击**精简胶囊（状态点 + 纯节点数）——点开浮层列出在线节点、选节点填任务即可快速派活，回执带「开始于/完成于」绝对时间；输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」，纯展示）。两处共用同一份在线数据，新会话重建最多丢这个快捷入口；`@派活` source 与 `federation_dispatch/room/file` 工具都在 root scope，退不丢。详见 `调查报告/` 下相关记录。
 
 `transportMode: iroh`（默认）且配了会合发现时，自动走全互联：每台主机同时起一个 serve（在 `/federation/iroh-ticket` 公布 ticket）并从会合服务发现**其他所有**节点，为每个节点建一条 dial。任意两节点两两双向互连（A↔B、A↔C、B↔C），`irohRole` 与 `irohTicket` 都不用填——每台主机既是 server 也是 client。面板状态点反映 peer 在线情况，链路类型可在面板读取。只有没配会合发现时，`irohRole: serve/dial` + `irohTicket` 才保留原来的静态单连语义。
 
 两台主机都在 NAT 后、彼此不可达时，配一套会合服务即可：两端填相同的会合方式/房间码/密钥（Git 私仓或 HTTP 常驻服务），每台主机自动登记自己的 ticket、自动发现并拨号其他所有主机，无需手工复制 ticket。
 
-面板现在有「派活 / 房间 / 文件 / 设置」四个分区：派活把任务交给对端 agent；房间给所有节点广播一条消息（可指定单个目标），消息在面板内按节点分组显示；文件跨主机收发；设置只列必要字段并带默认值，能自动获取的只读展示；选 iroh/mesh 且本机未装 iroh-serve 时保存即自动下载。派活带端到端超时（默认 90s，可用 `timeoutMs` 调整），对端卡住或崩溃会收敛为失败，不会永远停在「执行中…」。
+面板现在**只保留设置页**：只列必要字段并带默认值，能自动获取的只读展示；选 iroh/mesh 且本机未装 iroh-serve 时保存即自动下载。派活/房间/文件已移到会话页：会话里 `@成员 任务` 或可点击胶囊直接派活，`federation_dispatch` 工具交给 agent 派活，`federation_room`（send/list）广播/查看房间消息，`federation_file`（send/list/remove）跨主机收发文件（发送路径限工作区/cwd 白名单）。派活带端到端超时（默认 90s，可用 `timeoutMs` 调整），对端卡住或崩溃会收敛为失败，不会永远停在「执行中…」；回执带「开始于/完成于」绝对时间，不只给耗时秒数。
 
 在 DSH 会话里可以直接调动联邦成员：每个成员连接握手（hello 帧）时上报一份**简单环境画像**——系统、架构、语言、运行时，以及本机可用的工具名（如 `adb`、`hdc`）；画像只记工具名，不采集 IP、路径、主机名或令牌。Host 把在线成员清单（含画像）注入每次模型请求的 system prompt（`systemPrompt.section`），并注册 `federation_dispatch` 工具，让 agent 知道有哪些成员可调动、能把任务派给谁。会话输入框敲 `@` 触发联邦成员候选（带环境描述），选中后成员信息以结构化文本引进 prompt；整行输入「@成员 任务」回车则直接派活给对端（复用 `/federation/invoke`，不走本地 agent，机制与 `/goal` 命令一致）。回归见 `test/member-environment.mjs`。
 
@@ -109,4 +109,3 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 ### 子 agent 派生绕过 fed- 守卫
 
 内核 `childSessionMeta()`（`dsh-subagent/src/child-agent.ts:127-144`）只挑 cwd/agentPreset/parentSession/origin/delegationDepth 五个白名单字段，插件写在派活会话上的自定义 meta 不会随子 agent 继承；因此被派活方只要用 `subagent` 派生一个子 agent，就能拿非 `fed-` 的 sessionId 再调 `federation_dispatch`，绕过工具守卫。0.0.19 改为：插件订阅内核 `subagent/start` 事件（`info.id` → `info.parentSessionId`）维护有界谱系图，工具守卫调用纯函数 `isFederationDescendant(sessionId, header, parents)`（`host/loop-guard.js`），沿谱系上溯至多 16 跳，任何一跳命中 `fed-` 即拒；事件边还没到时用 `header.origin === 'subagent' && /^fed-/i.test(header.parentSession)` 兜底；`sessionId` 缺失 fail-closed。判定抽成纯函数便于单测多代链。回归 `test/loop-guard.mjs`（新增第三代子 agent / header 兜底 / fail-closed 断言）。注意 `parentSession` 单独不足以分类（side/rewind 也有），以 `origin === 'subagent'` 为准。
-

@@ -3,8 +3,8 @@
  *   1. hello 帧 capabilities 非数组时不再抛 TypeError
  *   2. LocalTcpTransport.close() 未 start 时不再永久挂起
  *   3. hello 广播只保留最近一条，重连不再重放全部历史握手帧
- *   4. 面板流式派活的 callId 不被 chunk 事件清空（取消按钮可用）
- *   5. 面板 tab 条件括号修复（房间/文件标签不渲染 peer 列表）
+ *   4. 面板已无流式派活分区（派活/房间/文件移到会话页，面板只留设置）——不再有 SSE callId 逻辑
+ *   5. 面板已无 tab 栏与 tab 条件渲染
  *   6. daemon.start() 失败有 catch，不产生 unhandled rejection
  *   7. 面板按钮用的主题变量必须真实存在（--dsw-alias-accent-primary 等不存在导致白字透明底隐形）
  */
@@ -44,11 +44,12 @@ await t2.broadcast({ v: 1, t: 'hello', from: 'A', name: 'second', capabilities: 
 assert.equal(t2.helloCache.length, 1, 'helloCache 只保留最新一条')
 assert.equal(t2.helloCache[0].name, 'second')
 
-// 4/5. 面板静态契约
+// 4/5. 面板静态契约（2026-12-22 改版：面板只留设置，派活/房间/文件移到会话页）
 const client = read('client.js')
-assert.ok(!client.includes("callId: ev.callId || ''"), 'chunk 分支不得用 ev.callId 覆盖 callId')
-assert.ok(client.includes('setOut({ ok: true, text, callId })'), 'chunk 分支必须保留局部 callId')
-assert.ok(client.includes("tab === 'invoke' && (peers.length === 0"), 'tab 条件必须加括号，避免 room/file 渲染 peer 列表')
+assert.ok(!client.includes('invoke/stream'), '面板不应再有流式派活分区（已移到会话页胶囊 quickDispatch）')
+assert.ok(!client.includes('dsh-fed-tabs'), '面板不应再有 tab 栏')
+assert.ok(!client.includes('tab === '), '面板不应再有 tab 条件渲染')
+assert.ok(client.includes('quickDispatch'), '快速派活应走会话页胶囊（非流式 invoke，无需 SSE callId）')
 
 // 6. daemon.start 失败要有 catch
 const index = read('index.js')

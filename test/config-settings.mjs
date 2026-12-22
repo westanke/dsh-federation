@@ -191,7 +191,7 @@ async function main() {
 
   // 7. client.js：只暴露必要字段，密钥 password 框，自动项只读展示。
   const client = read('client.js')
-  assert.ok(client.includes("tab === 'settings'"), 'client 应有设置 tab')
+  assert.ok(client.includes('t.settingsCompact'), 'client 面板应直接渲染设置内容（面板只留设置页，无 tab）')
   assert.ok(client.includes('/federation/config/save'), 'client 应提交保存')
   assert.ok(client.includes("type: 'password'"), '密钥输入框应为 password')
   assert.ok(client.includes('t.settingsAuto'), '自动获取项应有只读展示')

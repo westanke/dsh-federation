@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased（0.0.19 后源码审查全修，待发版）
+## 0.0.20 (2026-12-22)
+
+- **面板只保留设置页，派活/房间/文件移到会话页**（2026-12-22 用户定：「人类都不从那个页面派活，都是在会话里做的；除设置外的事情都不在那个界面操作；取消或删除除设置页的其他页面」）：`client.js` 的 FederationPanel 删除 `tab` 状态与 tab 栏、派活/房间/文件三个分区的 state/handler/JSX/STRINGS/CSS，面板直接铺开设置内容；`plugins.tab` 仍为 root scope。
+- **会话页增强**（用户同批选中的三项）：①`@成员 任务` 派活回执拼「开始于/完成于/耗时」绝对时间（与 `federation_dispatch` 工具一致，成功/失败两条路径都带）；②输入框左侧状态胶囊改为可点击浮层——列在线节点（含能力标签）、选节点填任务快速派活（走非流式 `/federation/invoke`，回执带绝对时间），下方状态条胶囊仍纯展示；③新增 `federation_room`（send/list，走 `daemon.roomSend` 帧）与 `federation_file`（send/list/remove，走 `fileTransfer` 帧）两个 agent 工具，复用外层 `isFileSendAllowed` 路径白名单 + 体积上限 + 文件名安全 + 失败不回显路径；房间/文件能力不再依赖面板。
+- **同步**：`isFileSendAllowed` 路径白名单从 REST effect 提到外层，REST 与新工具共用单一判据；README / `DETAIL.zh.md` / `DETAIL.md` 更新使用方法；`test/panel-ux.mjs` 重写为「面板只留设置 + @回执时间 + 胶囊浮层 + 房间/文件工具」可证伪断言，新增 `test/conversation-tools.mjs`（真正调用工具 execute：房间 send/list、文件 list/remove、路径白名单拒绝不回显、参数校验），更新 `test/settings-ui.mjs`/`entry-slot.mjs`/`bugfix-regressions.mjs`/`config-settings.mjs` 的旧 tab 断言。全量 40 套 e2e 退出码 0。**未发版**。
+- **设置页按优秀案例重设 + 修两个隐藏字段 bug**（2026-12-22 用户「网上找找设置页的优秀案例，重新调整下设置页面」）：参考 Android 官方设置指南（分组容器、辅助文本反映当前状态、窄屏单列、避免宽表格）与墨刀设置页设计（分组/保存生效范围/失败状态），`client.js` 设置面板重设：①顶部概览卡（状态点 + 名称 + 在线节点数）；②联机规则折叠头从整段文字改为短标题，正文按「每台唯一/两端一致/本机设置」三类清单；③每个字段标签加同款**分类徽章**（唯一=蓝/一致=绿/本机=灰/凭据=橙），不看小字就知道改了影响谁；④保存栏独立成块、结果窄屏整行；⑤自动获取区改键值对齐行；⑥`@media (max-width:420px)` 下 Git 平台+令牌改单列，适配 ohos 346dp 窄屏。**顺带修两个真实 bug**：草稿未设置 `transportMode`/`rendezvousBackend` 时，下拉显示默认 iroh/git，但条件渲染用严格相等导致默认分支都不渲染（iroh 下载入口 / 会合配置字段全部消失）；改为下拉值与条件同源常量。双语 STRINGS 同步；`test/panel-ux.mjs` 加徽章/规则清单/概览卡/窄屏静态与渲染断言。全量 40 套 e2e + node --check + npm pack --dry-run 全绿。**未发版**。
 
 - **源码审查隐患全修（2026-12-22 用户「全修」）**：本地深度审查 + win10 从 Windows 角度确认，修复 22 项。严重：①**S1** `/federation/file/send` 的 `path` 限制在工作区 cwd / 配置 cwd / 接收目录内，堵住读私钥等任意本地文件外传；②**S2** `isHighRisk` 兼容版本化能力位（`file-v1`→`file`），新增可选 `fileAuthRequired` 开关让 file-offer 走高危门禁（默认关保持兼容）；③**S3** 会合服务 rooms 加容量上限（512 房 / 256 peer）+ announce 前 pruneAll，堵住 OOM。
 - **中等**：M1 iroh 二进制下载 sha 至少两源一致才接受；M2/W1 Windows rename 前先 unlink 旧目标；M4 配 sharedSecret 时严格模式拒绝明文帧；M5 模型回退 `select()` 改 await（防动作在切模型完成前投出）；M6 工具探测加 60s TTL 缓存（防热路径 spawnSync 阻塞）；M7 恢复会话只取最后一条 assistant 正文（防历史污染回执）；M8 via 链改全链去重 + 64 跳硬上限拒绝，不再截断丢链首（防超长回环漏检）；M9 统一 `import { randomUUID } from 'node:crypto'`，去除全局 crypto 依赖。
