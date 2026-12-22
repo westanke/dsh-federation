@@ -198,6 +198,8 @@ test/*.mjs               ← e2e（17 套）
 
 - `派活约束与成员清单在 system prompt 里打架` — `FED_GUARD` 自 0.0.15 走 user message 前缀，但 system prompt 的 `federation-peers` 仍写着「可派活」，两套相反指令并存且与任务正文同 role。0.0.21 把 `FED_GUARD` 导出为单一来源：`federation-peers` 按会话条件返回空串，`federation-exec-guard` 按同一条件返回 `FED_GUARD`，判定复用工具层 `isFederationDescendant(session?.id, session?.header, subagentParents)`（含子 agent 谱系与 `session` 缺席 fail-closed），executor 前缀保留兜底、硬守卫不动。回归 `test/fed-guard-prompt.mjs`。
 - `内核工具引导段在派活会话里和 FED_GUARD 对撞` — 内核 `tool:goal`/`tool:schedule`/`tool:workflow`/`tool:ralph`/`tool:subagent`/`team:policy` 的 order 2400–2800 排在 `federation-exec-guard`(590) 之后，教模型建目标/派生子 agent/定时续跑；`@成员` 触发器与 REST `/federation/invoke` 又能绕过工具层 `dispatch-loop-guard`。0.0.21 在派活 agent 的 `agent.ctx` 装作用域级硬守卫（`tools.restrict({deny})` + 同名 `systemPrompt.section` 空文本覆盖，普通会话零影响），`@成员` 按 `session.sessionId` 拒绝 `fed-` 且 REST 带 `sessionId`/`via` 兜底；另修工具描述指向空 section、失败回执丢时间、patch 默认漂移与 `name`/「房间码」残留。回归 `test/fed-contradictions.mjs`。
+- `房间 list 只读磁盘 = 发了看不到` — `pushRoom` 写内存缓冲 + 可选磁盘，`federation_room list` 原只读 `roomStore.read()`；`roomStoreDir` 留空时 `send` 成功却列不出，对端 daemon 实际已收到（loopback 实测 `subscribeRoom` 命中）。0.0.22 统一 `readRoomMessages()` 合并内存 + 落盘、去重排序，`/federation/room/rooms` 纳入内存房间；默认不强制落盘。回归 `test/room-list.mjs`。
+- `派活工具 await 到底 = 本地 agent 卡住` — `federation_dispatch` 原 `await invoke()` 等 `invoke-done`，本地执行被工具阻塞；完成结果只在当次回执/可选落盘历史可取。0.0.22 加 `wait:false` 立即返回 callId，后台结算写有界内存表 `asyncResults`，新工具 `federation_result` 取回；默认同步语义不变，`federation_result` 纳入派活会话拒绝清单。回归 `test/background-dispatch.mjs`。
 
 ---
 

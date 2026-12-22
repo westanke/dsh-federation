@@ -125,3 +125,11 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 5. **包内配置模板默认（B2）**：`cordis.patch.yml` 默认改为 `transportMode: 'iroh'` + `rendezvousBackend: 'git'`，与 `index.js` 代码默认及面板联机规则一致（活跃 profile 已是该值，不受影响）。
 6. **配置/文案残留（B3）**：移除 `EDITABLE_CONFIG.name` 与 `/federation/config` 的 `editable.name`、`client.js` 死文案与联机规则中不存在的「房间码」，`cordis.patch.yml` 去掉 `name` 行；`config.name` 仅保留旧配置兼容读取，显示名默认取 `peerId`。
 7. **`file` 高危边界口径（C1）**：`host/permission.js` 与 `index.js` 明确 `decide()` 只裁决**入站能力帧**（`invoke` capability，及可选 `fileAuthRequired=true` 时的入站 `file-offer`）；本机用户主动经 `federation_file` 工具发起的**出站发送**由路径白名单 / 体积上限 / sha256 约束，不走 `decide()`。默认不开 `fileAuthRequired` 以保持兼容，避免打断现有文件传输；边界已写进代码注释、工具描述与本节。
+
+### 房间消息 list 只读磁盘导致「发了看不到」
+
+`pushRoom`（`index.js`）把每条房间消息写进内存环形缓冲 `roomMessages`（上限 200），并仅在 `roomStoreDir` 非空时额外落盘。但 `federation_room` 工具的 `list` 分支原实现只用 `roomStore.read(roomId, limit)`，磁盘关闭时返回空数组；REST `/federation/room/messages?replay=false` 则读内存——同一功能两条读路径口径不一致。0.0.22 修：工具 `list` 改走统一 `readRoomMessages()`，合并内存与磁盘、按 `(roomId, peerId, sequence, time)` 去重并按时间排序取最新 limit 条；`/federation/room/rooms` 也把内存房间并入。双 daemon loopback 实测入站 `room` 帧确实到达 `subscribeRoom`，因此此前「对端 list 查不到」是读路径 bug，不是广播未送达。回归 `test/room-list.mjs`。
+
+### 后台派活与结果回收（成员异步协作）
+
+`federation_dispatch` 原实现 `await invoke()` 直到对端 `invoke-done`，本地 agent 在工具调用期间被阻塞；`daemon.taskProgress` 完成后即删，`invokeStore` 默认不落盘，因此没有「事后取回结果」的工具。0.0.22 新增 `wait?: boolean`（默认 true 保持同步语义）：`wait:false` 时本机先生成 callId 并立即返回 `{ok:true, status:'pending', callId}`，`invoke()` Promise 在后台继续结算；结算结果（ok / code / text / startedAt / endedAt / durationMs）写入有界内存表 `asyncResults`（200 条 FIFO），新增 `federation_result` 工具按 callId 或最近列表取回。`federation_result` 与 `federation_dispatch` 一并加入派活会话 `FED_DENIED_TOOLS`，避免被派活方再发起协作。内存结果表不落盘、不回显路径；需要持久化仍由 `invokeStoreDir` 的历史记录承担。回归 `test/background-dispatch.mjs`。

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.22 (2026-12-22)
+
+- **后台派活 + 结果回收**（2026-12-22 用户「把对端当智能团队成员、执行时不要卡在等待界面」）：`federation_dispatch` 新增 `wait?: boolean`（默认 true 保持同步语义）。`wait:false` 时立即返回 `{ok:true, status:'pending', callId}`，`invoke()` 在后台继续跑，本地 agent 不被工具调用阻塞；结算结果写入有界内存表（200 条 FIFO），新增 `federation_result`（按 callId 或最近列表）事后取回。派活会话 `FED_DENIED_TOOLS` 纳入 `federation_result`。新增 `test/background-dispatch.mjs`，`npm run check` 全绿（44 套 e2e 退出码 0）。issue 本地留档 `调查报告/issue-本地留档-后台派活与结果回收-20261222.md`。
+- **修复房间广播 `federation_room list` 读不到消息**（2026-12-22 用户报新 bug）：`roomStoreDir` 留空时消息只在内存环形缓冲，`federation_room list` 却只读 `roomStore.read()`（磁盘），导致 `send` 成功但本机/对端 `list` 都为空，无法验证送达。现统一读口径：内存 + 可选落盘合并，按 `(roomId,peerId,sequence,time)` 去重、按时间排序；`/federation/room/rooms` 同步纳入内存房间。双 daemon loopback 实测入站 `room` 帧确实到达 `subscribeRoom`，证明此前是读路径 bug 而非广播未送达。默认仍不强制落盘，开启 `roomStoreDir` 只影响持久化。新增 `test/room-list.mjs`（默认内存可见 + 落盘合并去重 + 房间列表一致），`npm run check` 全绿（43 套 e2e 退出码 0）。issue 本地留档 `调查报告/issue-本地留档-房间广播list读不到内存消息-20261222.md`。
+
 ## 0.0.21 (2026-12-22)
 
 - **派活约束同类矛盾全修**（2026-12-22 用户「全修」）：按《调查报告-派活约束同类矛盾排查-20261222.md》修 7 处。①派活 agent 的 `agent.ctx` 装作用域级硬守卫：`tools.restrict({deny})` 隐藏并禁止 `create_goal`/`update_goal`/`schedule_*`/`subagent`/`subagent_fork`/`workflow`/`ralph`/`team_task_create`/`federation_dispatch`，同名 `systemPrompt.section` 空文本覆盖内核 `tool:goal`/`tool:schedule`/`tool:workflow`/`tool:ralph`/`tool:subagent`/`team:policy` 引导段（普通会话零影响）；②`federation_dispatch`/`federation_status` 描述中性化；③`@成员` `matchEnter` 拒 `fed-` 会话、请求带 `sessionId`，REST `/federation/invoke` fail-closed 并透传 `via`；④失败回执工具渲染补绝对时间；⑤`cordis.patch.yml` 默认对齐 `iroh`/`git`；⑥移除 `name` 可编辑项与「房间码」残留；⑦明确 `decide()` 入站高危门禁与出站 `federation_file` 策略边界。新增 `test/fed-contradictions.mjs`，`npm run check` 全绿（42 套 e2e 退出码 0）。issue 本地留档 `调查报告/issue-本地留档-派活约束同类矛盾全修-20261222.md`。

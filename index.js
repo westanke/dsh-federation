@@ -609,6 +609,21 @@ export function apply(ctx, config = {}) {
     }, 'federation.rendezvous')
   }
 
+  // 后台派活结果表（0.0.22）：wait:false 的 invoke Promise 在后台结算后写入，
+  // 有界 FIFO（200 条），供 federation_result 事后取回；不落盘、不回显路径。
+  const asyncResults = new Map()
+  const ASYNC_RESULT_MAX = 200
+  const rememberAsyncResult = (callId, promise) => {
+    const settle = value => {
+      asyncResults.set(callId, { ...value, callId, status: value?.ok ? 'ok' : 'failed' })
+      while (asyncResults.size > ASYNC_RESULT_MAX) asyncResults.delete(asyncResults.keys().next().value)
+    }
+    promise.then(settle, err => settle({
+      ok: false, code: 'runtime-error', text: String(err?.message ?? ''),
+      startedAt: '', endedAt: '', startedAtText: '', endedAtText: '', durationMs: 0,
+    }))
+  }
+
   // 派活：收集 chunk 供一次性 REST 返回；emit 回调把 chunk 实时推给 SSE 流。
   // 无论走哪条路径，都把这次派活记入历史（成功/失败/取消/耗时）。
   const invoke = async (target, capability, params, emit, callIdOverride, viaOverride) => {
@@ -755,13 +770,14 @@ export function apply(ctx, config = {}) {
     if (typeof scope.tools?.register === 'function') {
       offs.push(scope.tools.register({
         name: 'federation_dispatch',
-        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Only dispatch to peers that are online.',
+        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result.',
         parameters: {
           type: 'object',
           properties: {
             target: { type: 'string', description: 'Exact peer id of an online federated peer.' },
             prompt: { type: 'string', description: 'The task to send to the remote agent.' },
             idempotencyKey: { type: 'string', description: 'Optional stable key for retry dedup; the same key reuses the previous result instead of re-executing the task.' },
+            wait: { type: 'boolean', description: 'Default true: wait for the peer result. false: return immediately with callId and read the result later via federation_result.' },
           },
           required: ['target', 'prompt'],
           additionalProperties: false,
@@ -773,6 +789,8 @@ export function apply(ctx, config = {}) {
               ok: { type: 'boolean' },
               text: { type: 'string' },
               code: { type: 'string' },
+              callId: { type: 'string' },
+              status: { type: 'string' },
               startedAt: { type: 'string' },
               startedAtText: { type: 'string' },
               endedAt: { type: 'string' },
@@ -803,6 +821,7 @@ export function apply(ctx, config = {}) {
           if (!sessionId || isFederationDescendant(sessionId, header, subagentParents)) {
             return { ok: false, code: 'dispatch-loop-guard', text: '本会话由联邦派活创建，禁止再派活给其它节点（防死循环）' }
           }
+          if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
           const target = typeof args?.target === 'string' ? args.target.trim() : ''
           const promptText = typeof args?.prompt === 'string' ? args.prompt.trim() : ''
           if (!target || !promptText) return { ok: false, code: 'invalid-params' }
@@ -817,7 +836,14 @@ export function apply(ctx, config = {}) {
           // 续接 executor 挂在 agent 上的链：任何二次转派都带完整 via，目标 daemon 能识别回环。
           const inheritedVia = Array.isArray(exec?.agent?.federationVia)
             ? exec.agent.federationVia : undefined
-          const res = await invoke(target, 'agent', params, undefined, `tool-${randomUUID()}`, inheritedVia)
+          const callId = `tool-${randomUUID()}`
+          const running = invoke(target, 'agent', params, undefined, callId, inheritedVia)
+          if (args?.wait === false) {
+            // 后台派活：立即交还控制权，本地 agent 继续自己的活；结果进 asyncResults。
+            rememberAsyncResult(callId, running)
+            return { ok: true, status: 'pending', callId, text: `已后台派活给 ${target}；用 federation_result 查询 callId=${callId}` }
+          }
+          const res = await running
           if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
           const timeFields = {
             startedAt: res.startedAt, startedAtText: res.startedAtText,
@@ -826,6 +852,43 @@ export function apply(ctx, config = {}) {
           return res.ok
             ? { ok: true, text: String(res.text ?? ''), ...timeFields }
             : { ok: false, code: res.code ?? 'runtime-error', ...timeFields }
+        },
+      }))
+      // 后台派活结果回收：wait:false 的 dispatch 完成后从有界内存表取回，不影响同步派活。
+      offs.push(scope.tools.register({
+        name: 'federation_result',
+        description: 'Read the final result of a background federation dispatch (wait:false), by callId or the most recent results. Results are kept in a bounded in-memory table for this host process.',
+        parameters: {
+          type: 'object',
+          properties: {
+            callId: { type: 'string', description: 'Optional: read this dispatch callId; omit to list the most recent results.' },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              results: { type: 'array', items: { type: 'object' } },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? (value.results?.length
+                ? value.results.map(r => `- ${r.callId} [${r.status}] ${r.code ?? ''} ${String(r.text ?? '').slice(0, 200)} · 完成于 ${r.endedAtText || r.endedAt || '?'}`).join('\n')
+                : '(暂无后台派活结果)')
+              : `result failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
+          const results = callId
+            ? (asyncResults.has(callId) ? [asyncResults.get(callId)] : [])
+            : [...asyncResults.values()].slice(-20).reverse()
+          return { ok: true, results }
         },
       }))
       // 会话进度主动查询：daemon 层 pull 帧，对端 daemon 直接答，不依赖对端 agent 回话。
@@ -939,7 +1002,8 @@ export function apply(ctx, config = {}) {
           }
           if (action === 'list') {
             const limit = Number.isFinite(args?.limit) ? Math.max(1, Math.min(200, args.limit)) : 200
-            const messages = roomStore.read(roomId, limit)
+            // 统一读路径：内存缓冲 + 可选落盘合并（roomStoreDir 留空时内存仍可读）。
+            const messages = readRoomMessages(roomId, limit)
             return { ok: true, messages: Array.isArray(messages) ? messages : [] }
           }
           return { ok: false, code: 'invalid-params' }
@@ -1034,6 +1098,28 @@ export function apply(ctx, config = {}) {
     if (roomMessages.length > roomMax) roomMessages.splice(0, roomMessages.length - roomMax)
     roomStore.append(message.roomId ?? 'default', message)
   }
+  /** 房间消息统一读口径（0.0.22 修复）：内存 + 落盘合并，按 (roomId,peerId,sequence,time) 去重。 */
+  const readRoomMessages = (roomId, limit = 200) => {
+    const n = Math.max(1, Math.min(200, Number(limit) || 200))
+    const persisted = roomStore.read(roomId, n)
+    const memory = roomMessages.filter(m => (m?.roomId ?? 'default') === roomId)
+    const seen = new Set()
+    const merged = []
+    for (const m of [...persisted, ...memory]) {
+      if (!m || typeof m !== 'object') continue
+      const key = [m.roomId ?? roomId, m.peerId ?? '', m.sequence ?? '', m.time ?? ''].join('|')
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(m)
+    }
+    merged.sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0))
+    return merged.slice(-n)
+  }
+  const roomIds = () => {
+    const rooms = new Set(roomStore.rooms())
+    for (const m of roomMessages) rooms.add(m?.roomId ?? 'default')
+    return [...rooms]
+  }
 
   ctx.effect(() => {
     const offPeers = ctx.webServer.register({
@@ -1106,7 +1192,7 @@ export function apply(ctx, config = {}) {
     })
     const offRoomRooms = ctx.webServer.register({
       kind: 'exact', path: '/federation/room/rooms',
-      handler: (_req, res) => json(res, 200, { rooms: roomStore.rooms() }),
+      handler: (_req, res) => json(res, 200, { rooms: roomIds() }),
     })
     const offInvoke = ctx.webServer.register({
       kind: 'exact', path: '/federation/invoke',
@@ -1273,7 +1359,7 @@ export function apply(ctx, config = {}) {
             ...invokeStore.stats(),
           },
           room: {
-            buffered: roomMessages.length, persisted: roomStore.enabled, rooms: roomStore.rooms(),
+            buffered: roomMessages.length, persisted: roomStore.enabled, rooms: roomIds(),
           },
           fileTransfer: fileTransfer.stats(),
           invokeHistoryPersisted: invokeStore.enabled,

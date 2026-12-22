@@ -88,7 +88,7 @@ export const FED_DENIED_TOOLS = [
   'create_goal', 'update_goal',
   'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
   'subagent', 'subagent_fork', 'workflow', 'ralph', 'team_task_create',
-  'federation_dispatch',
+  'federation_dispatch', 'federation_result',
 ]
 export const FED_SUPPRESSED_SECTIONS = [
   'tool:goal', 'tool:schedule', 'tool:workflow', 'tool:ralph', 'tool:subagent', 'team:policy',
