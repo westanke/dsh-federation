@@ -106,3 +106,7 @@ Wire changes are additive (new frames, new fields, add-only capability tokens); 
 - **Capability gate & clock normalization**: hello advertises `dispatch-v2` (0.0.26 params) and `dispatch-v3` (strict acceptance / reconcile), add-only. `checkDispatchFeatures` runs before dispatch: strict mode returns `unsupported-capability` + `missing`, default degrades explicitly with `capabilityDegraded`. Receipt `startedAt`/`endedAt`/`durationMs` always use the dispatcher's clock; peer timestamps go in `remoteStartedAt`/`remoteEndedAt`.
 
 Regression: `test/reliability-fixes.mjs` (all 7 items) + `test/capabilities.mjs` + `test/third-batch.mjs`; `npm run check` green.
+
+### 0.0.28 follow-up (unreleased)
+
+Three post-release fixes: (1) `normalizeDispatcherClock` normalizes peer settlement timestamps to the dispatcher's clock on `onLateResult` and both `reconcile` backfill paths, keeping peer timestamps in `remoteStartedAt`/`remoteEndedAt`; (2) `allowGuardDegradation` enters the editable config whitelist and `/federation/diagnostics` gains a `dispatchGuard` check surfacing `tools.restrict` fail-closed degradations; (3) default idempotency persistence is injected by the `index.js` assembly layer (daemon itself stays memory-only) so directly constructed daemons in tests do not share on-disk `callId` replays. Regression: `test/reliability-fixes.mjs` #8.

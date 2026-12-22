@@ -164,3 +164,7 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **契约能力门控与时钟统一**：hello 能力位追加 `dispatch-v2`（0.0.26 新参数）与 `dispatch-v3`（严格验收/主动核对），只增不撤；`checkDispatchFeatures` 在派活前校验，严格模式回 `unsupported-capability` + `missing`，默认显式降级并标 `capabilityDegraded`。回执主时间 `startedAt`/`endedAt`/`durationMs` 统一取发起端时钟，对端时间另放 `remoteStartedAt`/`remoteEndedAt`（跨主机时钟不同步时不误判时序）。
 
 回归 `test/reliability-fixes.mjs`（7 项全覆盖）+ `test/capabilities.mjs` + `test/third-batch.mjs`；`npm run check` 全绿。完整调查见工作区 `调查报告-dsh-federation全量缺陷与修正报告-20261222.md`。
+
+### 0.0.28 修订（未发布）
+
+双端上线后补三项：①`normalizeDispatcherClock` 把 `onLateResult` 与两条 `reconcile` 回填路径的对端结算时间换算到发起端时钟，对端时间保留 `remoteStartedAt`/`remoteEndedAt`；②`allowGuardDegradation` 加入设置面板可编辑白名单，`/federation/diagnostics` 新增 `dispatchGuard` 检查项暴露 `tools.restrict` 缺席的 fail-closed 降级；③幂等默认落盘由 `index.js` 装配层注入（daemon 自身默认纯内存），避免直接构造 daemon 的测试共用磁盘导致固定 callId 跨用例重放。回归 `test/reliability-fixes.mjs` #8。

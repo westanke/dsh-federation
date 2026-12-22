@@ -34,7 +34,6 @@ import { IdempotencyStore } from './idempotency.js'
 import { capabilitySupported, ADVERTISED_CAPABILITIES } from './capabilities.js'
 import { decide, applyApproval, normalizeMode } from './permission.js'
 import { createTargetQueue } from './target-queue.js'
-import { resolve as resolvePath } from 'node:path'
 
 /**
  * via 链最大跳数（M8）：旧版用 slice(0,16)/slice(-16) 截断，链首 origin 会被挤出，
@@ -171,9 +170,10 @@ export class FederationDaemon {
     this.audit = options.audit
     /** 跨主机文件传输：file-* 帧由它消费，daemon 不碰字节细节。 */
     this.fileTransfer = options.fileTransfer
-    /** 幂等键存储：0.0.27 默认落盘 var/federation-idem，显式 'none' 才退化为纯内存。 */
+    /** 幂等键存储：daemon 自身默认纯内存，持久化目录由宿主装配层（index.js）注入，
+     *  避免直接构造 daemon 的测试共用磁盘导致 callId 跨用例重放污染。 */
     const idemDir = options.idempotencyDir === 'none' ? ''
-      : (options.idempotencyDir || resolvePath('var/federation-idem'))
+      : (options.idempotencyDir || '')
     this.idem = new IdempotencyStore({
       dir: idemDir,
       maxLines: Number(options.idempotencyMaxLines) || Number(options.seenInboundMax) || 1000,

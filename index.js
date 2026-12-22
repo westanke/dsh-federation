@@ -65,6 +65,39 @@ const clockText = ts => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/**
+ * 把来自对端的结算记录（迟到 invoke-done / invoke-reconcile 回填）换算到发起端时钟。
+ * 对端时间保存在 remoteStartedAt / remoteEndedAt，主时间一律取本机，
+ * 避免跨主机时钟不同步（实测 win10 慢约 3 分钟）导致回执时序误判。
+ */
+export function normalizeDispatcherClock(row, startedAtMs) {
+  if (!row || typeof row !== 'object') return row
+  const started = Number.isFinite(startedAtMs) ? startedAtMs : Date.now()
+  const ended = Date.now()
+  const remoteStartedAt = row.startedAt || row.result?.startedAt || ''
+  const remoteEndedAt = row.endedAt || row.result?.endedAt || ''
+  const stamp = {
+    startedAt: isoTime(started),
+    startedAtText: clockText(started),
+    endedAt: isoTime(ended),
+    endedAtText: clockText(ended),
+    durationMs: Math.max(0, ended - started),
+    ...(remoteStartedAt ? { remoteStartedAt } : {}),
+    ...(remoteEndedAt ? { remoteEndedAt } : {}),
+  }
+  const out = { ...row, ...stamp }
+  if (row.result && typeof row.result === 'object') {
+    out.result = { ...row.result, ...stamp }
+  }
+  return out
+}
+
+/** 从本机已有结果行取发起端开始时间（ISO 8601），取不到则回退当前时刻。 */
+const localStartedAtOf = row => {
+  const ms = Date.parse(row?.startedAt || '')
+  return Number.isFinite(ms) ? ms : Date.now()
+}
+
 // webServer 是硬依赖：REST 面给面板读状态、派活。声明 inject 才能访问 ctx.webServer。
 export const inject = ['webServer', 'agentLoop']
 
@@ -139,6 +172,9 @@ const EDITABLE_CONFIG = {
   // 文件传输高危门禁（S2）：开启后入站 file-offer 必须过 decide()；默认关闭保持兼容。
   // 本机 federation_file 工具是用户主动出站发送，由路径白名单/体积/sha256 约束，不走 decide()。
   fileAuthRequired: v => typeof v === 'boolean',
+  // 0.0.28：派活会话硬守卫（tools.restrict）缺席时是否允许降级为仅 prompt 约束；
+  // 默认 false = 非 full 授权 fail-closed；老内核需放宽时可在设置面板开启。
+  allowGuardDegradation: v => typeof v === 'boolean',
   // 幂等键持久化目录：留空=纯内存；非空=JSONL 落盘（相对工作区）。
   idempotencyDir: v => typeof v === 'string' && v.length <= 512,
   // 派活会话工作目录：绝对路径（以 / 或盘符开头），留空=跟随宿主默认工作目录。
@@ -583,10 +619,11 @@ export function apply(ctx, config = {}) {
     logger: msg => ctx.logger?.info?.(msg),
   })
   const onGuardFailure = (event, detail) => { audit.record(event, detail) }
+  const allowGuardDegradation = config.allowGuardDegradation === true
   const rawExecutor = createAgentExecutor(ctx, {
     ...agentConfig,
     onGuardFailure,
-    allowGuardDegradation: config.allowGuardDegradation === true,
+    allowGuardDegradation,
   })
   const executor = {
     async run(request, emit, signal) {
@@ -670,7 +707,8 @@ export function apply(ctx, config = {}) {
       })
     },
     onLateResult: ({ callId, target, result }) => {
-      recordResult(callId, target, result)
+      // 迟到 invoke-done 带对端时钟，换算到发起端时钟后回填结果表。
+      recordResult(callId, target, normalizeDispatcherClock(result, localStartedAtOf(asyncResults.get(callId))))
     },
     permissionMode: normalizeMode(config.permissionMode ?? config.mode),
     peerPermissions: EDITABLE_CONFIG.peerPermissions(config.peerPermissions) ? config.peerPermissions : {},
@@ -1201,7 +1239,9 @@ export function apply(ctx, config = {}) {
             })
             if (!rec.ok) return { ok: false, code: rec.code ?? 'runtime-error' }
             if (!rec.settled) return { ok: false, code: 'not-found', text: '对端尚无结算记录，任务可能仍在运行' }
-            const row = recordResult(checkCallId || `reconcile-${randomUUID()}`, target, rec.settled,
+            const hint = checkCallId ? (asyncResults.get(checkCallId) || loadResultByCallId(checkCallId)) : null
+            const row = recordResult(checkCallId || `reconcile-${randomUUID()}`, target,
+              normalizeDispatcherClock(rec.settled, localStartedAtOf(hint)),
               idemKey ? { idempotencyKey: idemKey } : {})
             return { ok: true, status: row.status, ...row }
           }
@@ -1375,7 +1415,9 @@ export function apply(ctx, config = {}) {
                 ...(idemKey ? { idempotencyKey: idemKey } : {}),
               })
               if (rec.ok && rec.settled) {
-                recordResult(callId || `reconcile-${randomUUID()}`, target, rec.settled,
+                const hint = callId ? (asyncResults.get(callId) || loadResultByCallId(callId)) : null
+                recordResult(callId || `reconcile-${randomUUID()}`, target,
+                  normalizeDispatcherClock(rec.settled, localStartedAtOf(hint)),
                   idemKey ? { idempotencyKey: idemKey } : {})
               }
             }
@@ -2094,6 +2136,20 @@ export function apply(ctx, config = {}) {
         add('audit', audit.enabled ? 'ok' : 'warn',
           audit.enabled ? '安全审计已落盘' : '审计未落盘（auditLogDir 留空）',
           audit.enabled ? undefined : '配置 auditLogDir')
+        // 0.0.28：把派活会话硬守卫降级事实暴露到诊断面，避免只在审计文件里可查。
+        const guardDegraded = audit.read({ limit: 50, event: 'fed-guard-degraded' })
+        if (guardDegraded.length) {
+          add('dispatchGuard', 'warn',
+            `检测到 ${guardDegraded.length} 次派活会话硬守卫降级（内核 tools.restrict 不可用），非 full 授权已 fail-closed`,
+            allowGuardDegradation
+              ? '已开启 allowGuardDegradation，非 full 授权仅受 prompt 约束'
+              : '在设置面板开启 allowGuardDegradation 可放宽为仅 prompt 约束（降低强制力）')
+        } else {
+          add('dispatchGuard', allowGuardDegradation ? 'warn' : 'ok',
+            allowGuardDegradation
+              ? 'allowGuardDegradation=true：非 full 授权在守卫缺席时降级为仅 prompt 约束'
+              : '派活会话硬守卫默认 fail-closed（allowGuardDegradation=false）')
+        }
         add('defaultModel', 'ok',
           `默认 provider=${runtimeModel.provider || '(宿主)'} model=${runtimeModel.model || '(宿主默认)'} effort=${runtimeModel.reasoningEffort || '(宿主)'}`)
         add('fileTransfer', fileTransfer.enabled ? 'ok' : 'warn',

@@ -19,6 +19,7 @@ import { IdempotencyStore } from '../host/idempotency.js'
 import { createAgentExecutor, deniedToolsFor, installFedExecutionGuards, validateAcceptance } from '../host/executor.js'
 import { checkDispatchFeatures, ADVERTISED_CAPABILITIES } from '../host/capabilities.js'
 import { createTargetQueue } from '../host/target-queue.js'
+import { normalizeDispatcherClock } from '../index.js'
 
 const TMP = mkdtempSync(path.resolve('.fed-reliability-'))
 const wait = ms => new Promise(r => setTimeout(r, ms))
@@ -57,8 +58,9 @@ try {
     transport: createLoopbackHub().transport('D'),
     idempotencyDir: undefined,
   })
-  assert.equal(defaultDaemon.idem.enabled, true, '幂等表默认落盘，不再退化为纯内存')
-  assert.ok(defaultDaemon.idem.dir.endsWith('federation-idem'), '默认落盘目录为 var/federation-idem')
+  assert.equal(defaultDaemon.idem.enabled, false, 'daemon 自身默认纯内存，持久化目录由宿主装配层注入')
+  const indexSrc0 = (await import('node:fs')).readFileSync('index.js', 'utf8')
+  assert.ok(indexSrc0.includes("path.resolve('var/federation-idem')"), '插件装配层默认落盘 var/federation-idem')
   await defaultDaemon.close()
 
   {
@@ -222,6 +224,28 @@ try {
     assert.ok(indexSrc.includes('startedAt: isoTime(startedAt)'), '回执主时间取发起端时钟')
   }
   console.log('PASS #7 capability gate + 发起端时钟统一')
+
+  // ── 8. reconcile / 迟到回填的发起端时钟换算 ──
+  {
+    const remote = {
+      ok: true,
+      startedAt: '2026-12-22T14:35:59.000Z',
+      startedAtText: '2026-12-22 22:35:59',
+      endedAt: '2026-12-22T14:36:01.000Z',
+      endedAtText: '2026-12-22 22:36:01',
+      durationMs: 2000,
+      result: { text: 'OK', startedAt: '2026-12-22T14:35:59.000Z' },
+    }
+    const now = Date.now()
+    const out = normalizeDispatcherClock(remote, now - 5000)
+    assert.equal(out.remoteStartedAt, remote.startedAt, '对端开始时间保留在 remoteStartedAt')
+    assert.equal(out.remoteEndedAt, remote.endedAt, '对端完成时间保留在 remoteEndedAt')
+    assert.equal(Date.parse(out.startedAt), now - 5000, '主开始时间换算为发起端时钟')
+    assert.equal(out.durationMs, Date.parse(out.endedAt) - Date.parse(out.startedAt), 'durationMs 与发起端起止时间自洽')
+    assert.ok(out.durationMs >= 5000 && out.durationMs <= 5010, 'durationMs 按发起端计算')
+    assert.equal(out.result.startedAt, out.startedAt, 'result 内时间同步换算')
+  }
+  console.log('PASS #8 reconcile/迟到回填时钟换算：对端时间入 remote*，主时间统一发起端')
 
   assert.ok(existsSync(path.join(TMP, 'idem-b', 'idempotency.jsonl')), '幂等结算确实落盘')
   console.log('reliability-fixes: all assertions passed')
