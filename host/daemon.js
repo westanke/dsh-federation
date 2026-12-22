@@ -158,6 +158,8 @@ export class FederationDaemon {
     this.onLateResult = options.onLateResult
     /** 在途状态查询：requestId → {resolve, timer}；收到 invoke-status-resp 时兑现。 */
     this.statusRequests = new Map()
+    /** 运行期续时确认：requestId → {resolve, timer, callId, target, extendMs}。 */
+    this.extendRequests = new Map()
     /** 幂等 inflight 等待者：key → wake[]；重复请求挂起等首次结算后重放，切断重试饥饿环。 */
     this.inflightWaiters = new Map()
     /** 离线排队：callId → {target, request, emit, resolve, timer, queuedAt}。 */
@@ -343,7 +345,8 @@ export class FederationDaemon {
     const finish = value => {
       if (done) return
       done = true
-      clearTimeout(timer)
+      const entry = this.pending.get(callId)
+      if (entry?.timer) clearTimeout(entry.timer)
       this.pending.delete(callId)
       this.taskProgress.delete(callId)
       this.#rememberSettled(callId, value)
@@ -355,24 +358,25 @@ export class FederationDaemon {
       } catch { /* 钩子容错，不影响主流程 */ }
       resolve(value)
     }
-    // 单次超时覆盖：request.timeoutMs 合法时优先，否则用全局 invokeTimeoutMs。
-    const reqTimeout = Number(request.timeoutMs)
-    const timeoutMs = Number.isFinite(reqTimeout) && reqTimeout >= 1000 && reqTimeout <= 3600000
-      ? reqTimeout : this.invokeTimeoutMs
-    const timer = setTimeout(() => {
-      this.audit?.record('invoke-timeout', { peer: request.target, callId, reason: 'inflight' })
-      this.#trackLate(callId, request)
-      finish({ ok: false, code: 'timeout' })
-    }, timeoutMs)
-    this.pending.set(callId, { target: request.target, emit, resolve: finish, request })
+    // 单次超时覆盖 + 可重置 deadline：本地等待与对端执行器共用同一初始时限。
+    const timeoutMs = this.#clampTimeoutMs(request.timeoutMs, this.invokeTimeoutMs)
+    const startedAt = Date.now()
+    const deadline = { ms: startedAt + timeoutMs, extended: 0 }
+    this.pending.set(callId, {
+      target: request.target, emit, resolve: finish, request,
+      deadline, timer: undefined, startedAt,
+    })
     this.taskProgress.set(callId, {
       direction: 'outbound', peer: request.target, capability: request.capability,
-      startedAt: Date.now(), lastText: '',
+      startedAt, lastText: '', lastEventAt: startedAt, chunkCount: 0,
+      timeoutMs, deadlineMs: deadline.ms, extendedCount: 0,
     })
+    this.#armDispatchTimer(callId)
     const envelope = {
       v: 1, t: 'invoke', from: this.identity.id,
       callId, capability: request.capability,
       ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
+      ...(timeoutMs !== this.invokeTimeoutMs ? { timeoutMs } : {}),
       ...(Array.isArray(request.via) ? {
         via: request.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, MAX_VIA_HOPS),
       } : {}),
@@ -452,6 +456,7 @@ export class FederationDaemon {
     if (!pending) return false
     // 先移除再 resolve：避免 invoke-done 迟到时重复结算。
     this.pending.delete(callId)
+    if (pending.timer) clearTimeout(pending.timer)
     this.taskProgress.delete(callId)
     this.audit?.record('invoke-cancelled', { peer: pending.target, callId, reason: 'inflight' })
     const value = { ok: false, code: 'cancelled' }
@@ -484,9 +489,79 @@ export class FederationDaemon {
         startedAt: new Date(p.startedAt).toISOString(),
         elapsedMs: now - p.startedAt,
         ...(p.lastText ? { lastText: p.lastText } : {}),
+        ...(p.lastEventAt ? { lastEventAt: new Date(p.lastEventAt).toISOString() } : {}),
+        ...(p.chunkCount ? { chunkCount: p.chunkCount } : {}),
+        ...(p.timeoutMs ? { timeoutMs: p.timeoutMs } : {}),
+        ...(p.deadlineMs ? {
+          deadlineMs: new Date(p.deadlineMs).toISOString(),
+          remainingMs: Math.max(0, p.deadlineMs - now),
+        } : {}),
+        ...(p.extendedCount ? { extendedCount: p.extendedCount } : {}),
       })
     }
     return rows
+  }
+
+  /** 单次超时/续时统一夹紧：1000–3600000ms，非法值回落 fallback。 */
+  #clampTimeoutMs(value, fallback) {
+    const n = Number(value)
+    return Number.isFinite(n) && n >= 1000 && n <= 3600000 ? Math.trunc(n) : fallback
+  }
+
+  /** 按可重置 deadline 重新武装本端 pending 定时器（续时后不必重建 promise）。 */
+  #armDispatchTimer(callId) {
+    const entry = this.pending.get(callId)
+    if (!entry?.deadline) return
+    if (entry.timer) clearTimeout(entry.timer)
+    const remaining = Math.max(50, entry.deadline.ms - Date.now())
+    entry.timer = setTimeout(() => {
+      const cur = this.pending.get(callId)
+      if (!cur || cur.timer !== entry.timer) return
+      this.audit?.record('invoke-timeout', { peer: cur.target, callId, reason: 'inflight' })
+      this.#trackLate(callId, cur.request)
+      cur.resolve({ ok: false, code: 'timeout' })
+    }, remaining)
+    entry.timer.unref?.()
+  }
+
+  /** 对端确认续时后，同步顺延本端 deadline 与定时器。 */
+  #applyLocalExtension(callId, extendMs) {
+    const entry = this.pending.get(callId)
+    if (!entry?.deadline) return null
+    const maxDeadline = entry.startedAt + 30 * 60 * 1000
+    if (entry.deadline.extended >= 5 || entry.deadline.ms >= maxDeadline) return null
+    entry.deadline.ms = Math.min(Math.max(entry.deadline.ms, Date.now()) + extendMs, maxDeadline)
+    entry.deadline.extended += 1
+    const progress = this.taskProgress.get(callId)
+    if (progress) {
+      progress.deadlineMs = entry.deadline.ms
+      progress.extendedCount = entry.deadline.extended
+    }
+    this.#armDispatchTimer(callId)
+    return { deadlineMs: entry.deadline.ms, extendedCount: entry.deadline.extended }
+  }
+
+  /** 运行期续时：发 invoke-extend 帧，对端确认后本端才顺延，避免单端误判。 */
+  async queryExtend(target, callId, extendMs) {
+    const amount = this.#clampTimeoutMs(extendMs, 0)
+    if (!amount || !callId || !target) return { ok: false, code: 'invalid-params' }
+    const requestId = `ext-${randomUUID()}`
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.extendRequests.delete(requestId)
+        resolve({ ok: false, code: 'timeout' })
+      }, this.statusTimeoutMs)
+      timer.unref?.()
+      this.extendRequests.set(requestId, { resolve, timer, callId, target, extendMs: amount })
+      void this.transport.send(target, {
+        v: 1, t: 'invoke-extend', from: this.identity.id,
+        requestId, callId, extendMs: amount,
+      }).catch(() => {
+        clearTimeout(timer)
+        this.extendRequests.delete(requestId)
+        resolve({ ok: false, code: 'runtime-error' })
+      })
+    })
   }
 
   /**
@@ -716,6 +791,7 @@ export class FederationDaemon {
         callId: framed.callId, target: this.identity.id,
         capability: framed.capability,
         ...(framed.idempotencyKey ? { idempotencyKey: framed.idempotencyKey } : {}),
+        ...(Number.isFinite(Number(framed.timeoutMs)) ? { timeoutMs: Number(framed.timeoutMs) } : {}),
         ...(Array.isArray(framed.via) ? { via: framed.via } : {}),
         ...(framed.params === undefined ? {} : { params: framed.params }),
       })
@@ -723,6 +799,55 @@ export class FederationDaemon {
     }
     if (framed.t === 'invoke-cancel') {
       this.runningInbound.get(framed.callId)?.abort()
+      return
+    }
+    if (framed.t === 'invoke-extend') {
+      // 0.0.28 运行期续时：仅原派活方可延长在途任务 deadline；只增帧、不惊动 agent。
+      const controller = this.runningInbound.get(framed.callId)
+      const respond = (ok, extra = {}) => void this.transport.send(from, {
+        v: 1, t: 'invoke-extend-resp', from: this.identity.id,
+        requestId: framed.requestId, ok, ...extra,
+      }).catch(() => {})
+      if (!controller || controller.owner !== from || !controller.deadline) {
+        respond(false, { code: 'invalid-params' })
+        return
+      }
+      const amount = this.#clampTimeoutMs(framed.extendMs, 0)
+      const maxDeadline = controller.startedAt + 30 * 60 * 1000
+      if (!amount || controller.deadline.extended >= 5 || controller.deadline.ms >= maxDeadline) {
+        respond(false, { code: 'busy' })
+        return
+      }
+      controller.deadline.ms = Math.min(Math.max(controller.deadline.ms, Date.now()) + amount, maxDeadline)
+      controller.deadline.extended += 1
+      const progress = this.taskProgress.get(framed.callId)
+      if (progress) {
+        progress.deadlineMs = controller.deadline.ms
+        progress.extendedCount = controller.deadline.extended
+      }
+      this.audit?.record('invoke-extended', {
+        peer: from, callId: framed.callId, extendMs: amount,
+        extendedCount: controller.deadline.extended,
+      })
+      respond(true, {
+        deadlineMs: controller.deadline.ms,
+        extendedCount: controller.deadline.extended,
+      })
+      return
+    }
+    if (framed.t === 'invoke-extend-resp') {
+      const query = this.extendRequests.get(framed.requestId)
+      if (query === undefined) return
+      clearTimeout(query.timer)
+      this.extendRequests.delete(framed.requestId)
+      if (framed.ok) {
+        const applied = this.#applyLocalExtension(query.callId, query.extendMs)
+        query.resolve(applied
+          ? { ok: true, deadlineMs: applied.deadlineMs, extendedCount: applied.extendedCount }
+          : { ok: false, code: 'busy' })
+      } else {
+        query.resolve({ ok: false, code: framed.code ?? 'runtime-error' })
+      }
       return
     }
     if (framed.t === 'invoke-status') {
@@ -802,6 +927,14 @@ export class FederationDaemon {
     if (framed.t === 'invoke-event') {
       const pending = this.pending.get(framed.callId)
       if (pending === undefined || pending.target !== from) return
+      if (framed.event?.kind === 'chunk' && typeof framed.event.text === 'string') {
+        const progress = this.taskProgress.get(framed.callId)
+        if (progress) {
+          progress.chunkCount = (progress.chunkCount || 0) + 1
+          progress.lastText = framed.event.text.slice(-200)
+          progress.lastEventAt = Date.now()
+        }
+      }
       pending.emit(framed.event)
       return
     }
@@ -935,10 +1068,17 @@ export class FederationDaemon {
     }
 
     const controller = new AbortController()
+    const startedAt = Date.now()
+    const timeoutMs = this.#clampTimeoutMs(request.timeoutMs, this.invokeTimeoutMs)
+    const deadline = { ms: startedAt + timeoutMs, extended: 0 }
+    controller.owner = from
+    controller.startedAt = startedAt
+    controller.deadline = deadline
     this.runningInbound.set(request.callId, controller)
     this.taskProgress.set(request.callId, {
       direction: 'inbound', peer: from, capability: request.capability,
-      startedAt: Date.now(), lastText: '',
+      startedAt, lastText: '', lastEventAt: startedAt, chunkCount: 0,
+      timeoutMs, deadlineMs: deadline.ms, extendedCount: 0,
     })
     try {
       // 待审批（default 模式 + 高危）：无外部审批通道时按超时默认拒绝收敛。
@@ -965,12 +1105,16 @@ export class FederationDaemon {
       }
       // 0.0.27 入站串行：同一目标侧同时只跑一个入站派活，杜绝并发 dispose 在途会话。
       const result = await this.targetQueue.run(this.identity.id, () =>
-        this.executor.run({ ...request, via: nextVia }, event => {
+        this.executor.run({ ...request, via: nextVia, deadline }, event => {
           if (controller.signal.aborted) return // 取消后不再回传 chunk
           // 进度旁路：采最近一段 chunk 文本（有界），供 invoke-status 查询展示。
           if (event?.kind === 'chunk' && typeof event.text === 'string') {
             const progress = this.taskProgress.get(request.callId)
-            if (progress) progress.lastText = event.text.slice(-200)
+            if (progress) {
+              progress.lastText = event.text.slice(-200)
+              progress.lastEventAt = Date.now()
+              progress.chunkCount = (progress.chunkCount || 0) + 1
+            }
           }
           reply({ v: 1, t: 'invoke-event', from: this.identity.id, callId: request.callId, event })
         }, controller.signal))

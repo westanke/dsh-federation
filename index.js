@@ -23,13 +23,12 @@ import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor, FED_GUARD } from './host/executor.js'
 import { FED_DENIED_TOOLS } from './host/executor.js'
 import { isFederationDescendant } from './host/loop-guard.js'
-import { ADVERTISED_CAPABILITIES } from './host/capabilities.js'
-import { checkDispatchFeatures } from './host/capabilities.js'
+import { ADVERTISED_CAPABILITIES, checkDispatchFeatures, capabilitySupported } from './host/capabilities.js'
 import { createTargetQueue } from './host/target-queue.js'
 import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
 import { resolveIrohBinary } from './host/iroh-tunnel.js'
-import { collectEnvironment } from './host/environment.js'
+import { collectEnvironment, bootstrapLocalEnvironment } from './host/environment.js'
 import {
   downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
 } from './host/iroh-download.js'
@@ -619,11 +618,15 @@ export function apply(ctx, config = {}) {
     logger: msg => ctx.logger?.info?.(msg),
   })
   const onGuardFailure = (event, detail) => { audit.record(event, detail) }
+  // 0.0.28 通用本机自举（方案 E）：首次连接时只在本机探测执行入口并缓存提示，
+  // 不绑主机/盘符/路径，不进 hello 与回执正文；画像只报 bootstrapReady 布尔。
+  const localBootstrap = bootstrapLocalEnvironment()
   const allowGuardDegradation = config.allowGuardDegradation === true
   const rawExecutor = createAgentExecutor(ctx, {
     ...agentConfig,
     onGuardFailure,
     allowGuardDegradation,
+    bootstrapHint: localBootstrap.hint,
   })
   const executor = {
     async run(request, emit, signal) {
@@ -674,6 +677,7 @@ export function apply(ctx, config = {}) {
     pluginVersion: PLUGIN_VERSION,
     permissionMode: normalizeMode(config.permissionMode ?? config.mode),
     fedDeniedTools: FED_DENIED_TOOLS,
+    bootstrapReady: localBootstrap.bootstrapReady,
   })
 
   const daemon = new FederationDaemon({
@@ -814,7 +818,14 @@ export function apply(ctx, config = {}) {
   }
   const rememberAsyncResult = (callId, target, promise, meta = {}) => {
     promise.then(
-      value => recordResult(callId, target, value, meta),
+      value => {
+        const row = recordResult(callId, target, value, meta)
+        // 0.0.28：后台成功同样写入会话续接索引，避免 wait:false 下自动续接从未生效。
+        if (value?.ok && value?.sessionId) {
+          rememberSession(target, value.sessionId, callId, meta.idempotencyKey)
+        }
+        return row
+      },
       err => recordResult(callId, target, {
       ok: false, code: 'runtime-error', text: String(err?.message ?? ''),
       startedAt: '', endedAt: '', startedAtText: '', endedAtText: '', durationMs: 0,
@@ -1143,7 +1154,7 @@ export function apply(ctx, config = {}) {
     if (typeof scope.tools?.register === 'function') {
       offs.push(scope.tools.register({
         name: 'federation_dispatch',
-        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result. For long tasks (download/install/build) ALWAYS prefer wait:false and poll federation_status for progress — do not block with wait:true beyond the default 90000ms. Before dispatching, check the target\'s current state (federation_team / federation_status) to avoid duplicate upgrades or installs. Do not dispatch several tasks to the same target concurrently: a new task can replace/dispose an in-flight session on the peer — wait for the previous result or cancel it first. On timeout-pending, do NOT re-dispatch: the result is recorded in federation_result and can be reconciled with federation_result {reconcile:true}.',
+        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Set wait:false to hand off the task in the background: the call returns immediately with a callId, and you can keep working and read the final result later with federation_result. For long tasks (download/install/build) ALWAYS prefer wait:false and poll federation_status for progress — do not block with wait:true beyond the default 90000ms. Optional timeoutMs (1000-3600000) is carried to the peer executor on 0.0.28+ peers; for in-flight time adjustments use federation_extend (requires extend-v1). Before dispatching, check the target\'s current state (federation_team / federation_status) to avoid duplicate upgrades or installs. Do not dispatch several tasks to the same target concurrently: a new task can replace/dispose an in-flight session on the peer — wait for the previous result or cancel it first. On timeout-pending, do NOT re-dispatch: the result is recorded in federation_result and can be reconciled with federation_result {reconcile:true}.',
         parameters: {
           type: 'object',
           properties: {
@@ -1552,12 +1563,13 @@ export function apply(ctx, config = {}) {
       // 会话进度主动查询：daemon 层 pull 帧，对端 daemon 直接答，不依赖对端 agent 回话。
       offs.push(scope.tools.register({
         name: 'federation_status',
-        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Use the exact peer id of an online peer. Note: status only reflects in-flight agent tasks — an agent that finished does NOT mean its files have landed; confirm received files with federation_file list.',
+        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Optional followMs polls repeatedly (up to 5 rounds at 3s intervals) and returns a progress timeline. Use the exact peer id of an online peer. Note: status only reflects in-flight agent tasks — an agent that finished does NOT mean its files have landed; confirm received files with federation_file list.',
         parameters: {
           type: 'object',
           properties: {
             target: { type: 'string', description: 'Exact peer id of an online federated peer.' },
             callId: { type: 'string', description: 'Optional: only return this task id; omit to list all in-flight tasks on that peer.' },
+            followMs: { type: 'integer', description: 'Optional 0-30000ms: keep polling up to 5 rounds (3s apart) and return a progress timeline instead of a single snapshot.' },
           },
           required: ['target'],
           additionalProperties: false,
@@ -1582,9 +1594,16 @@ export function apply(ctx, config = {}) {
                     startedAt: { type: 'string' },
                     elapsedMs: { type: 'number' },
                     lastText: { type: 'string' },
+                    lastEventAt: { type: 'string' },
+                    chunkCount: { type: 'number' },
+                    timeoutMs: { type: 'number' },
+                    deadlineMs: { type: 'string' },
+                    remainingMs: { type: 'number' },
+                    extendedCount: { type: 'number' },
                   },
                 },
               },
+              samples: { type: 'array', items: { type: 'object' } },
             },
             required: ['ok'],
           },
@@ -1592,7 +1611,7 @@ export function apply(ctx, config = {}) {
             type: 'text',
             text: value?.ok
               ? (value.tasks?.length
-                ? value.tasks.map(t => `- ${t.callId} [${t.status}/${t.direction}] ${t.capability} · 已运行 ${Math.round((t.elapsedMs || 0) / 1000)}s · 起于 ${t.startedAt}${t.lastText ? ` · 输出: ${t.lastText.slice(0, 80)}` : ''}`).join('\n')
+                ? value.tasks.map(t => `- ${t.callId} [${t.status}/${t.direction}] ${t.capability} · 已运行 ${Math.round((t.elapsedMs || 0) / 1000)}s · 起于 ${t.startedAt}${t.remainingMs !== undefined ? ` · 剩余 ${Math.round(t.remainingMs / 1000)}s` : ''}${t.chunkCount ? ` · 输出块 ${t.chunkCount}` : ''}${t.extendedCount ? ` · 已续时 ${t.extendedCount} 次` : ''}${t.lastText ? ` · 输出: ${t.lastText.slice(0, 80)}` : ''}`).join('\n')
                 : '(该 peer 当前无在途任务)')
               : `status failed: ${value?.code ?? 'unknown'}`,
           }],
@@ -1601,10 +1620,61 @@ export function apply(ctx, config = {}) {
           const target = typeof args?.target === 'string' ? args.target.trim() : ''
           const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
           if (!target) return { ok: false, code: 'invalid-params' }
-          const res = await daemon.queryStatus(target, callId || undefined)
+          const followMs = Math.max(0, Math.min(30000, Number(args?.followMs) || 0))
+          const rounds = followMs > 0 ? Math.max(2, Math.min(5, Math.ceil(followMs / 3000))) : 1
+          let res = { ok: false, code: 'runtime-error', tasks: [] }
+          const samples = []
+          for (let i = 0; i < rounds; i++) {
+            res = await daemon.queryStatus(target, callId || undefined)
+            samples.push({ at: res.at, tasks: res.tasks || [] })
+            if (!res.ok || i === rounds - 1) break
+            await new Promise(r => setTimeout(r, 3000))
+          }
           return res.ok
-            ? { ok: true, tasks: res.tasks, at: res.at }
+            ? { ok: true, tasks: res.tasks, at: res.at, ...(rounds > 1 ? { samples } : {}) }
             : { ok: false, code: res.code ?? 'runtime-error', tasks: [] }
+        },
+      }))
+      // 运行期续时（0.0.28）：派活方在任务在途时延长对端 deadline；只增帧，能力位 extend-v1 协商。
+      offs.push(scope.tools.register({
+        name: 'federation_extend',
+        description: 'Extend the deadline of an in-flight federated dispatch while it is running, so the dispatcher can adjust time based on live progress. Requires the peer to advertise extend-v1. Only the original dispatcher may extend; 1000-3600000ms per call, at most 5 extensions and 30 minutes total. Settled tasks cannot be resurrected.',
+        parameters: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: 'Exact peer id of an online federated peer.' },
+            callId: { type: 'string', description: 'Call id of the in-flight dispatch.' },
+            extendMs: { type: 'integer', description: 'Milliseconds to add (1000-3600000).' },
+          },
+          required: ['target', 'callId', 'extendMs'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              code: { type: 'string' },
+              deadlineMs: { type: 'number' },
+              extendedCount: { type: 'number' },
+            },
+            required: ['ok'],
+          },
+          render: (_args, value) => [{
+            type: 'text',
+            text: value?.ok
+              ? `extend ok · extended ${value.extendedCount} 次 · deadlineMs=${value.deadlineMs}`
+              : `extend failed: ${value?.code ?? 'unknown'}`,
+          }],
+        },
+        async execute(args) {
+          const target = typeof args?.target === 'string' ? args.target.trim() : ''
+          const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
+          const extendMs = Number(args?.extendMs)
+          if (!target || !callId || !Number.isFinite(extendMs)) return { ok: false, code: 'invalid-params' }
+          const caps = daemon.peerTable.get(target)?.capabilities
+          if (!capabilitySupported(caps, 'extend-v1')) return { ok: false, code: 'unsupported-capability' }
+          return daemon.queryExtend(target, callId, extendMs)
         },
       }))
       // 房间广播（原面板「房间」tab）：send 走 daemon.roomSend 帧、list 读 roomStore。

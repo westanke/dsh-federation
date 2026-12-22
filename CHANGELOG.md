@@ -2,6 +2,8 @@
 
 ## 0.0.28 (未发布)
 
+- **超时透传、进度可见与运行期续时、通用本机自举**（2026-12-23 联邦实测与双方报告合并方案，issue 本地留档 `调查报告/issue-本地留档-联邦超时进度与自举改造-20261223.md`）：①**B 单次超时透传**：`invoke` 帧发/收 `timeoutMs` 并传给对端 `executor.run` 的可重置 `deadline`，解决「本地 300s、对端仍 90s」误判；②**D1 进度可见**：`taskProgress`/`statusSnapshot`/`invoke-status-resp` 增 `chunkCount`/`lastEventAt`/`deadlineMs`/`remainingMs`/`extendedCount`，`federation_status` 增 `followMs` 进度时间线；③**D2 运行期续时**：新增 `invoke-extend`/`invoke-extend-resp` 帧与能力位 `extend-v1`、工具 `federation_extend`（加入 `FED_DENIED_TOOLS`），仅原派活方可续，`1000–3600000ms`/次、≤5 次、≤30 分钟、固定码 `invalid-params`/`busy`、审计 `invoke-extended`；④**后台会话续接**：`wait:false` 成功也写 `rememberSession`；⑤**E 通用本机自举**：`bootstrapLocalEnvironment()` 按 `process.platform` 动态探测并写本机 `var/federation-env.json`，`hello` 只报布尔 `bootstrapReady`，不固化任何主机/路径/端口（工程宪法新增 §1.3）；⑥`test/loop-chain.mjs` 改动态端口消除固定端口 EADDRINUSE。回归 `test/dispatch-progress.mjs` 与 `test/capabilities.mjs`；`npm run check` 全绿。仅本地提交，未发版、未推送。
+
 - **0.0.27 双端上线后修订**（2026-12-22 用户「上线中观察到的事实…如需改源码的改了 本地提交」）：①**reconcile / 迟到回填时钟统一**：`normalizeDispatcherClock` 把来自对端的结算记录换算到发起端时钟（主 `startedAt`/`endedAt`/`durationMs` 取本机，对端时间保留 `remoteStartedAt`/`remoteEndedAt`），覆盖 `onLateResult`、`federation_dispatch {reconcile:true}` 与 `federation_result {reconcile:true}` 三条回填路径，补齐 0.0.27 遗漏；②**守卫降级可观测与可配置**：`allowGuardDegradation` 加入设置面板可编辑白名单，`/federation/diagnostics` 新增 `dispatchGuard` 检查项，报告 `tools.restrict` 缺席导致的 fail-closed 降级次数与放宽建议；③**测试隔离**：0.0.27 默认幂等落盘放在 `FederationDaemon` 构造层，导致直接构造 daemon 的测试共用 `var/federation-idem`、固定 `callId` 跨用例重放污染；改为 daemon 自身默认纯内存、由 `index.js` 装配层注入 `var/federation-idem`（生产默认落盘不变）。回归 `test/reliability-fixes.mjs` 新增 #8 时钟换算断言；`npm run check` 全绿（47 套 e2e + pack，91 处 PASS）。仅本地提交，未发版、未推送。
 
 ## 0.0.27 (2026-12-22)

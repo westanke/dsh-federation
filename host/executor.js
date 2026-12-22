@@ -94,6 +94,7 @@ export const FED_DENIED_TOOLS = [
   'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
   'subagent', 'subagent_fork', 'workflow', 'ralph', 'team_task_create',
   'federation_dispatch', 'federation_result', 'federation_team', 'federation_tasks',
+  'federation_extend',
 ]
 export const FED_SUPPRESSED_SECTIONS = [
   'tool:goal', 'tool:schedule', 'tool:workflow', 'tool:ralph', 'tool:subagent', 'team:policy',
@@ -349,6 +350,7 @@ export function createAgentExecutor(ctx, options = {}) {
   async function attempt(selection, state, {
     prompt, contextText, signal, fedAttachments, fedAcceptance, fedAcceptanceStrict,
     fedAllowedEffects, onGuardFailure, allowGuardDegradation,
+    deadline,
   }) {
     const { provider, model, reasoningEffort } = selection
     const modelSelection = {
@@ -373,7 +375,9 @@ export function createAgentExecutor(ctx, options = {}) {
     if (fedAcceptanceStrict && Array.isArray(fedAcceptance) && fedAcceptance.length) {
       extra += '\n\n【严格验收】上述 JSON 字段全部必填且不得为空；任一缺失将整单判为 acceptance-incomplete。'
     }
-    const messageText = FED_GUARD + extra + (contextText
+    const messageText = FED_GUARD + extra
+      + (options.bootstrapHint ? `\n\n${options.bootstrapHint}` : '')
+      + (contextText
       ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
       : prompt)
 
@@ -442,7 +446,14 @@ export function createAgentExecutor(ctx, options = {}) {
         await Promise.race([
           agent.whenIdle(),
           new Promise((_, reject) => {
-            timeoutTimer = setTimeout(() => reject(new Error('agent-timeout')), timeoutMs)
+            // 0.0.28 可重置 deadline：daemon 续时只更新 deadline.ms，无需中止/重建 agent。
+            const check = () => {
+              if (deadline && Date.now() >= deadline.ms) {
+                reject(new Error('agent-timeout'))
+              }
+            }
+            timeoutTimer = setInterval(check, 500)
+            check()
           }),
           signal ? new Promise((_, reject) => {
             if (signal.aborted) return reject(new Error('agent-cancelled'))
@@ -454,7 +465,7 @@ export function createAgentExecutor(ctx, options = {}) {
           throw err
         })
       } finally {
-        if (timeoutTimer) clearTimeout(timeoutTimer)
+        if (timeoutTimer) clearInterval(timeoutTimer)
         // 当 whenIdle/timeout 先完成时移除 abort 监听，避免长生命周期 signal 累积泄漏（L5）。
         if (signal && abortHandler) signal.removeEventListener('abort', abortHandler)
       }
@@ -505,6 +516,9 @@ export function createAgentExecutor(ctx, options = {}) {
       }
       if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
       const params = request.params ?? {}
+      const runDeadline = request.deadline && typeof request.deadline === 'object'
+        && Number.isFinite(Number(request.deadline.ms))
+        ? request.deadline : { ms: Date.now() + timeoutMs, extended: 0 }
       const prompt = params.prompt
       if (typeof prompt !== 'string' || prompt.trim() === '') {
         return stamp({ ok: false, code: 'invalid-params' })
@@ -561,6 +575,7 @@ export function createAgentExecutor(ctx, options = {}) {
           const selection = candidates[i]
           const { outcome, retryable } = await attempt(selection, state, {
             prompt, contextText, signal,
+            deadline: runDeadline,
             fedAttachments: params.fedAttachments,
             fedAcceptance: params.fedAcceptance,
             fedAcceptanceStrict: params.fedAcceptanceStrict === true,

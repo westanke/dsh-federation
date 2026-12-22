@@ -11,9 +11,8 @@ import { LocalTcpTransport } from '../host/local-transport.js'
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
 async function main() {
-  // 用高位端口段避开本机常驻 iroh-serve 自动占用的 44450 左右端口（曾致 EADDRINUSE 假红）
-  const aT = new LocalTcpTransport({ peerId: 'A', listenPort: 44650, allowedPeers: ['B'] })
-  const bT = new LocalTcpTransport({ peerId: 'B', listenPort: 44651, allowedPeers: ['A'], dialTo: { host: '127.0.0.1', port: 44650 } })
+  // 动态端口：不固定任何端口，避开本机常驻 iroh-serve 随机占用导致的 EADDRINUSE。
+  const aT = new LocalTcpTransport({ peerId: 'A', listenPort: 0, allowedPeers: ['B'] })
   let runs = 0
   const a = new FederationDaemon({
     identity: { id: 'A', name: 'A', online: true }, transport: aT, permissionMode: 'bypass',
@@ -21,11 +20,17 @@ async function main() {
       async run() { runs++; return { ok: true, result: { text: 'A-RAN' } } },
     },
   })
+  const bT = new LocalTcpTransport({
+    peerId: 'B', listenPort: 0, allowedPeers: ['A'],
+    dialTo: { host: '127.0.0.1', port: 0 }, // 占位，a.start() 后用实际端口替换
+  })
   const b = new FederationDaemon({
     identity: { id: 'B', name: 'B', online: true }, transport: bT, permissionMode: 'bypass',
   })
   try {
-    await a.start(); await b.start(); await wait(250)
+    await a.start()
+    bT.dialTarget = { host: '127.0.0.1', port: aT.boundPort }
+    await b.start(); await wait(250)
 
     // 1. via 含目标 A → 必须拒绝，且 executor 一次都不跑
     // 直接注入帧：B 发给 A，via 含 A

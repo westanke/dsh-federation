@@ -13,7 +13,7 @@ import {
 // === 基线常量 ===
 assert.deepEqual(CAPABILITY_BASE, { AGENT: 'agent', FILE: 'file', ROOM: 'room', ECHO: 'echo', STATUS: 'status' })
 assert.deepEqual(ADVERTISED_CAPABILITIES, [
-  'agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1', 'dispatch-v2', 'dispatch-v3',
+  'agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1', 'dispatch-v2', 'dispatch-v3', 'extend-v1',
 ])
 
 // === versionedCapability：正常 / 非法 ===

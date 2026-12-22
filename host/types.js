@@ -55,6 +55,12 @@
  * @property {string} startedAt ISO 绝对时间
  * @property {number} elapsedMs 已运行毫秒
  * @property {string} [lastText] 最近一段输出预览
+ * @property {string} [lastEventAt] 最近一次 chunk 时间
+ * @property {number} [chunkCount] 已收到 chunk 数
+ * @property {number} [timeoutMs] 本轮初始超时
+ * @property {string} [deadlineMs] 当前生效截止时间
+ * @property {number} [remainingMs] 距截止剩余毫秒
+ * @property {number} [extendedCount] 已续时次数
  */
 
 /** 派活结果。 */

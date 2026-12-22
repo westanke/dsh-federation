@@ -168,3 +168,12 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 ### 0.0.28 修订（未发布）
 
 双端上线后补三项：①`normalizeDispatcherClock` 把 `onLateResult` 与两条 `reconcile` 回填路径的对端结算时间换算到发起端时钟，对端时间保留 `remoteStartedAt`/`remoteEndedAt`；②`allowGuardDegradation` 加入设置面板可编辑白名单，`/federation/diagnostics` 新增 `dispatchGuard` 检查项暴露 `tools.restrict` 缺席的 fail-closed 降级；③幂等默认落盘由 `index.js` 装配层注入（daemon 自身默认纯内存），避免直接构造 daemon 的测试共用磁盘导致固定 callId 跨用例重放。回归 `test/reliability-fixes.mjs` #8。
+
+### 超时透传、进度可见与运行期续时（0.0.28 追加，未发布）
+
+- **`invoke` 帧可选 `timeoutMs`**（typedef 已声明，本次落地发/收）：`daemon.invoke` 把夹紧到 `1000..3600000` 的单次 `timeoutMs` 随帧发出，对端 `onEnvelope` 透传给 `onInvoke`，执行器用 `deadline = { ms, extended }` 取代固定闭包超时；不传时回落对端 `config.timeoutMs`（默认 90000）。旧 peer 忽略该字段，向后兼容。
+- **新帧 `invoke-extend` / `invoke-extend-resp`**（只增不撤，能力位 `extend-v1`）：派活方 daemon 对在途 callId 发 `{requestId, callId, extendMs}`，对端仅校验 `controller.owner === from` 后更新 `deadline.ms`，双方同步顺延本地 timer；`1000..3600000ms`/次、最多 5 次、累计截止不超过 `startedAt + 30 分钟`，非法/越界/非派活方/已结算一律回既有固定码 `invalid-params` 或 `busy`，审计记 `invoke-extended`。入口 `federation_extend`（加入 `FED_DENIED_TOOLS` 防反向续时）。
+- **进度字段只增**：`taskProgress` 增 `lastEventAt`/`chunkCount`/`timeoutMs`/`deadlineMs`/`extendedCount`，`statusSnapshot` 与 `invoke-status-resp` 同步带 `remainingMs`；`federation_status` 增 `followMs`（0–30000ms，最多 5 轮/3s 间隔）返回进度时间线。
+- **后台会话续接修复**：`wait:false` 后台成功也调用 `rememberSession`，让 0.0.27 的自动续接对后台派活生效。
+- **通用本机自举（E）**：`bootstrapLocalEnvironment()` 按 `process.platform` 动态探测运行时与执行入口、读本机 PATH 来源，缓存到本机 `var/federation-env.json`，提示注入 `fed-` 会话首条消息（排在 FED_GUARD 之后）；`hello` 只报布尔 `bootstrapReady`，任何路径不进帧/回执。不固化主机名、盘符、安装目录或端口（见工程宪法 §1.3）。
+- 回归 `test/dispatch-progress.mjs` + `test/capabilities.mjs` + `test/loop-chain.mjs`（动态端口）。

@@ -144,7 +144,8 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 
 ## 可靠性 / mesh / 加密
 
-- **invoke 超时**：`config.timeoutMs`（默认 90000）同时驱动执行器与 daemon pending。
+- **invoke 超时**：`config.timeoutMs`（默认 90000）驱动本机 pending 与本端入站执行器；`federation_dispatch` 的单次 `timeoutMs`（1000–3600000）随 `invoke` 帧发往对端并更新对端 `deadline.ms`（0.0.28 修复「仅本地等待」）。在途可用 `federation_extend {target, callId, extendMs}` 经 `invoke-extend` 帧续时（能力位 `extend-v1`，每次 ≤3600000ms、≤5 次、累计 ≤30 分钟）；`federation_status {followMs}` 可周期拉取进度时间线（`chunkCount`/`deadlineMs`/`remainingMs`）。旧 peer 忽略新字段，回落默认。
+- **通用本机自举**（0.0.28）：`host/environment.js` 的 `bootstrapLocalEnvironment()` 按 `process.platform` 动态探测运行时与执行入口、缓存本机 `var/federation-env.json`、把提示注入 `fed-` 会话；`hello` 只报布尔 `bootstrapReady`，不固化主机名/盘符/路径/端口（宪法 §1.3）。
 - **入站去重有界**：`seenInbound` 带 TTL 与上限（`seenInboundMax` 默认 4096）。
 - **peer 心跳**：每 `heartbeatMs`（默认 30s）广播 hello，`peers()` 过滤 `peerTtlMs`（默认 90s）未刷新的节点。
 - **mesh**：`transportMode: mesh` 或 `iroh` + 会合发现（默认）都走全互联：每个节点起 serve 并从会合发现其他节点动态建 dial，`meshPollMs` 控制发现间隔，适合任意节点数。

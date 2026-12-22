@@ -39,7 +39,9 @@ export class LocalTcpTransport {
       this.server.once('error', reject)
       this.server.listen(this.options.listenPort, bindHost, resolve)
     })
-    this.log(`listening ${bindHost}:${this.options.listenPort}`)
+    // 监听端口可传 0（系统分配）：记录实际端口，供测试/动态拨号使用，不固定端口场景。
+    this.boundPort = this.server.address()?.port ?? this.options.listenPort
+    this.log(`listening ${bindHost}:${this.boundPort}`)
     if (this.dialTarget !== undefined) void this.maintainDial()
   }
 

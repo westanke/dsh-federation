@@ -23,6 +23,8 @@ export const ADVERTISED_CAPABILITIES = [
   // 0.0.27 契约门控（只增不撤）：dispatch-v2 = 0.0.26 新参数；
   // dispatch-v3 = 严格验收 / 迟到核对 / 自动续接等 0.0.27 增强。
   'dispatch-v2', 'dispatch-v3',
+  // 0.0.28 运行期续时（只增不撤）：invoke-extend / invoke-extend-resp。
+  'extend-v1',
 ]
 
 export const DISPATCH_V2_CAPABILITY = 'dispatch-v2'

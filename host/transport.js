@@ -35,6 +35,8 @@
  *   { v: number; t: 'invoke-event'; from: string; callId: string; event: FedInvokeEvent } |
  *   { v: number; t: 'invoke-done'; from: string; callId: string; ok: boolean; code?: FedFailureCode; result?: unknown; startedAt?: string; startedAtText?: string; endedAt?: string; endedAtText?: string; durationMs?: number; missing?: string[]; acceptance?: Record<string,unknown>; reloadInterrupted?: boolean; transportFallback?: {from: string; to: string; reason: string} } |
  *   { v: number; t: 'invoke-cancel'; from: string; callId: string } |
+ *   { v: number; t: 'invoke-extend'; from: string; requestId: string; callId: string; extendMs: number } |
+ *   { v: number; t: 'invoke-extend-resp'; from: string; requestId: string; ok: boolean; deadlineMs?: number; extendedCount?: number; code?: FedFailureCode } |
  *   { v: number; t: 'invoke-status'; from: string; requestId: string; callId?: string } |
  *   { v: number; t: 'invoke-status-resp'; from: string; requestId: string; ok: boolean; tasks?: FedTaskStatus[]; code?: FedFailureCode; at?: string } |
  *   { v: number; t: 'invoke-reconcile'; from: string; requestId: string; callId?: string; idempotencyKey?: string } |

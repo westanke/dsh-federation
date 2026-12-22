@@ -144,7 +144,8 @@ Private Git repo as rendezvous: set `rendezvousBackend: git`, `gitPlatform` (git
 
 ## Reliability / mesh / encryption
 
-- **invoke timeout**: `config.timeoutMs` (default 90000) drives both the executor and the daemon pending entry.
+- **invoke timeout**: `config.timeoutMs` (default 90000) drives the local pending entry and the local inbound executor; the per-call `timeoutMs` (1000-3600000) from `federation_dispatch` is now carried on the `invoke` frame to update the peer's `deadline.ms` (0.0.28 fix for local-only waiting). In-flight tasks can be extended with `federation_extend {target, callId, extendMs}` via `invoke-extend` (capability `extend-v1`, <=3600000ms per call, <=5 extensions, <=30 minutes total); `federation_status {followMs}` returns a progress timeline (`chunkCount`/`deadlineMs`/`remainingMs`). Old peers ignore the new fields and fall back to defaults.
+- **Generic local bootstrap** (0.0.28): `bootstrapLocalEnvironment()` in `host/environment.js` probes runtimes and entry points by `process.platform`, caches to local `var/federation-env.json`, and injects a hint into `fed-` sessions; `hello` only reports boolean `bootstrapReady`, with no hardcoded hostnames, drive letters, paths or ports (constitution §1.3).
 - **bounded inbound dedup**: `seenInbound` is a TTL+capped Map (`seenInboundMax` default 4096).
 - **peer heartbeat**: daemon broadcasts `hello` every `heartbeatMs` (default 30s); `peers()` filters nodes unseen for `peerTtlMs` (default 90s).
 - **mesh**: `transportMode: mesh` or `iroh` + rendezvous (default) both run full mesh — each node serves and dials every discovered peer; `meshPollMs` controls discovery.

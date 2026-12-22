@@ -65,7 +65,7 @@
         # 面板「默认模型」多选保存时写入；每个 provider 的可用模型由内核 modelController.catalog() 提供。
         modelChain: []
         cwd: ''
-        timeoutMs: 90000
+        timeoutMs: 90000        # 【本机设置】默认派活超时；单次 timeoutMs 可随 invoke 帧覆盖对端 deadline
         # 可靠性：invoke 端到端超时（对端卡住/崩溃不再永久悬挂）；peer 心跳与离线剔除。
         heartbeatMs: 30000       # hello 心跳间隔
         peerTtlMs: 90000         # peer 心跳超时（3 倍心跳，容忍抖动）
