@@ -107,11 +107,11 @@ Wire changes are additive (new frames, new fields, add-only capability tokens); 
 
 Regression: `test/reliability-fixes.mjs` (all 7 items) + `test/capabilities.mjs` + `test/third-batch.mjs`; `npm run check` green.
 
-### 0.0.28 follow-up (unreleased)
+### 0.0.28 follow-up (2026-12-23)
 
 Three post-release fixes: (1) `normalizeDispatcherClock` normalizes peer settlement timestamps to the dispatcher's clock on `onLateResult` and both `reconcile` backfill paths, keeping peer timestamps in `remoteStartedAt`/`remoteEndedAt`; (2) `allowGuardDegradation` enters the editable config whitelist and `/federation/diagnostics` gains a `dispatchGuard` check surfacing `tools.restrict` fail-closed degradations; (3) default idempotency persistence is injected by the `index.js` assembly layer (daemon itself stays memory-only) so directly constructed daemons in tests do not share on-disk `callId` replays. Regression: `test/reliability-fixes.mjs` #8.
 
-### Per-call timeout propagation, live progress and runtime extension (0.0.28 addendum, unreleased)
+### Per-call timeout propagation, live progress and runtime extension (0.0.28 addendum, 2026-12-23)
 
 - **Optional `timeoutMs` on the `invoke` frame** (already in typedef, now implemented end-to-end): `daemon.invoke` sends the clamped `1000..3600000` per-call timeout; `onEnvelope` forwards it to `onInvoke`; the executor uses a mutable `deadline = { ms, extended }` instead of a fixed closure timeout. Absent `timeoutMs` falls back to the peer's `config.timeoutMs` (90000 default). Old peers ignore the field.
 - **New frames `invoke-extend` / `invoke-extend-resp`** (add-only, capability `extend-v1`): the dispatcher asks to extend an in-flight callId; the peer checks `controller.owner === from` and updates `deadline.ms`; both sides re-arm their timers. `1000..3600000ms` per call, at most 5 extensions, absolute cap `startedAt + 30 minutes`; invalid/out-of-range/foreign/settled requests return existing fixed codes `invalid-params` or `busy` with `invoke-extended` audit. Entry point `federation_extend` (in `FED_DENIED_TOOLS` to block reverse extension).

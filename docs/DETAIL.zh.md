@@ -165,11 +165,11 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 
 回归 `test/reliability-fixes.mjs`（7 项全覆盖）+ `test/capabilities.mjs` + `test/third-batch.mjs`；`npm run check` 全绿。完整调查见工作区 `调查报告-dsh-federation全量缺陷与修正报告-20261222.md`。
 
-### 0.0.28 修订（未发布）
+### 0.0.28 修订（2026-12-23）
 
 双端上线后补三项：①`normalizeDispatcherClock` 把 `onLateResult` 与两条 `reconcile` 回填路径的对端结算时间换算到发起端时钟，对端时间保留 `remoteStartedAt`/`remoteEndedAt`；②`allowGuardDegradation` 加入设置面板可编辑白名单，`/federation/diagnostics` 新增 `dispatchGuard` 检查项暴露 `tools.restrict` 缺席的 fail-closed 降级；③幂等默认落盘由 `index.js` 装配层注入（daemon 自身默认纯内存），避免直接构造 daemon 的测试共用磁盘导致固定 callId 跨用例重放。回归 `test/reliability-fixes.mjs` #8。
 
-### 超时透传、进度可见与运行期续时（0.0.28 追加，未发布）
+### 超时透传、进度可见与运行期续时（0.0.28 追加，2026-12-23）
 
 - **`invoke` 帧可选 `timeoutMs`**（typedef 已声明，本次落地发/收）：`daemon.invoke` 把夹紧到 `1000..3600000` 的单次 `timeoutMs` 随帧发出，对端 `onEnvelope` 透传给 `onInvoke`，执行器用 `deadline = { ms, extended }` 取代固定闭包超时；不传时回落对端 `config.timeoutMs`（默认 90000）。旧 peer 忽略该字段，向后兼容。
 - **新帧 `invoke-extend` / `invoke-extend-resp`**（只增不撤，能力位 `extend-v1`）：派活方 daemon 对在途 callId 发 `{requestId, callId, extendMs}`，对端仅校验 `controller.owner === from` 后更新 `deadline.ms`，双方同步顺延本地 timer；`1000..3600000ms`/次、最多 5 次、累计截止不超过 `startedAt + 30 分钟`，非法/越界/非派活方/已结算一律回既有固定码 `invalid-params` 或 `busy`，审计记 `invoke-extended`。入口 `federation_extend`（加入 `FED_DENIED_TOOLS` 防反向续时）。
