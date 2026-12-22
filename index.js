@@ -33,7 +33,7 @@ import {
 } from './host/iroh-download.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
@@ -46,6 +46,37 @@ const DSH_VERSION = (() => {
   try { return createRequire(import.meta.url)('@deepseek-ai/dsh/package.json').version || '' }
   catch { return process.env.DSH_VERSION || '' }
 })()
+
+/**
+ * 每 target 有界串行队列（0.0.26）：同一目标的派活严格串行，避免并发 dispose 在途会话；
+ * 不同目标互不阻塞。满队列回固定错误，防无界堆积。纯函数式工厂，便于单测可证伪。
+ */
+export function createTargetQueue(maxPerTarget = 8, maxTargets = 128) {
+  const tails = new Map()
+  const depths = new Map()
+  return {
+    run(target, fn) {
+      const depth = depths.get(target) || 0
+      if (depth >= maxPerTarget || (tails.size >= maxTargets && !tails.has(target))) {
+        return Promise.resolve({ ok: false, code: 'runtime-error', text: 'target queue full' })
+      }
+      depths.set(target, depth + 1)
+      const prev = tails.get(target) || Promise.resolve()
+      const next = prev.then(fn, fn).finally(() => {
+        const d = depths.get(target) || 1
+        if (d <= 1) depths.delete(target)
+        else depths.set(target, d - 1)
+        if (tails.get(target) === tracked) tails.delete(target)
+      })
+      const tracked = next
+      tails.set(target, tracked)
+      return next
+    },
+    stats(target) {
+      return { depth: depths.get(target) || 0, targets: tails.size }
+    },
+  }
+}
 
 // 回执绝对时间（2026-12-21 用户定）：ISO 8601 + 本地可读，派活结果不再只给耗时秒数。
 const isoTime = ts => {
@@ -706,15 +737,47 @@ export function apply(ctx, config = {}) {
   const resultDir = typeof config.resultStoreDir === 'string' && config.resultStoreDir.trim()
     ? path.resolve(config.resultStoreDir.trim())
     : path.resolve('var/federation-results')
-  const rememberAsyncResult = (callId, target, promise) => {
+  const resultIndexPath = () => path.join(resultDir, 'index.json')
+  const readResultIndex = () => {
+    try {
+      const arr = JSON.parse(readFileSync(resultIndexPath(), 'utf8'))
+      return Array.isArray(arr) ? arr : []
+    } catch { return [] }
+  }
+  const updateResultIndex = row => {
+    if (!RESULT_FILE_RE.test(row?.callId || '')) return
+    try {
+      mkdirSync(resultDir, { recursive: true })
+      const next = readResultIndex().filter(r => r?.callId !== row.callId)
+      next.unshift({
+        callId: row.callId, target: row.target || '', status: row.status || '',
+        idempotencyKey: row.idempotencyKey || '', sessionId: row.sessionId || '',
+        endedAt: row.endedAt || '',
+        resultPath: path.join(resultDir, `${row.callId}.json`),
+      })
+      if (next.length > ASYNC_RESULT_MAX) next.length = ASYNC_RESULT_MAX
+      writeFileSync(resultIndexPath(), JSON.stringify(next, null, 2), 'utf8')
+    } catch { /* 索引失败不影响主流程 */ }
+  }
+  const loadResultByCallId = callId => {
+    if (!RESULT_FILE_RE.test(callId || '')) return null
+    try { return JSON.parse(readFileSync(path.join(resultDir, `${callId}.json`), 'utf8')) }
+    catch { return null }
+  }
+  const rememberAsyncResult = (callId, target, promise, meta = {}) => {
     const settle = value => {
-      const row = { ...value, callId, target, status: value?.status || (value?.ok ? 'ok' : 'failed') }
+      const row = {
+        ...value, callId, target,
+        status: value?.status || (value?.ok ? 'ok' : 'failed'),
+        ...(meta.idempotencyKey ? { idempotencyKey: meta.idempotencyKey } : {}),
+      }
       asyncResults.set(callId, row)
       while (asyncResults.size > ASYNC_RESULT_MAX) asyncResults.delete(asyncResults.keys().next().value)
       if (RESULT_FILE_RE.test(callId)) {
         try {
           mkdirSync(resultDir, { recursive: true })
           writeFileSync(path.join(resultDir, `${callId}.json`), JSON.stringify(row, null, 2), 'utf8')
+          updateResultIndex(row)
         } catch { /* 落盘失败不影响主流程，内存表仍可取 */ }
       }
     }
@@ -723,6 +786,10 @@ export function apply(ctx, config = {}) {
       startedAt: '', endedAt: '', startedAtText: '', endedAtText: '', durationMs: 0,
     }))
   }
+  // 每 target 串行队列（0.0.26）：避免同一目标并发派活 dispose 在途会话；
+  // 仅作用于 federation_dispatch 工具层，REST /federation/invoke/batch 不受影响。
+  const targetQueue = createTargetQueue()
+  const queueOnTarget = (target, fn) => targetQueue.run(target, fn)
   // 任务板统一视图：在途（daemon.statusSnapshot）+ 后台已完成（asyncResults），供工具与面板共用。
   const listTeamTasks = args => {
     const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
@@ -843,6 +910,7 @@ export function apply(ctx, config = {}) {
       reasoningEffort: result.result?.reasoningEffort ?? null,
       contextChars: result.result?.contextChars ?? 0,
       resumed: result.result?.resumed === true,
+      ...(result.result?.acceptance !== undefined ? { acceptance: result.result.acceptance } : {}),
       callId,
       ...timeFields,
       ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
@@ -931,6 +999,9 @@ export function apply(ctx, config = {}) {
             wait: { type: 'boolean', description: 'Default true: wait for the peer result. false: return immediately with callId and read the result later via federation_result.' },
             timeoutMs: { type: 'number', description: 'Optional per-call wait timeout in ms (1000-3600000); overrides the global default 90000 for this dispatch only.' },
             sessionId: { type: 'string', description: 'Optional: reuse a specific remote fed- session id so follow-up tasks share context instead of creating a new session (the peer forces a fed- prefix).' },
+            attachments: { type: 'array', items: { type: 'string' }, description: 'Optional local file paths (inside cwd / configured default dir / file-transfer dir) to send to the peer before dispatch; the peer receives them in its file-transfer directory and can use federation_file read.' },
+            acceptance: { type: 'array', items: { type: 'string' }, description: 'Optional expected field names for structured acceptance; the peer is asked for a trailing JSON block and the parsed fields are returned in the receipt.' },
+            allowedEffects: { type: 'string', enum: ['read-only', 'profile-write', 'full'], description: 'Optional side-effect scope sent to the peer (default full). read-only additionally denies write-class tools in the dispatch session.' },
           },
           required: ['target', 'prompt'],
           additionalProperties: false,
@@ -949,6 +1020,8 @@ export function apply(ctx, config = {}) {
               endedAt: { type: 'string' },
               endedAtText: { type: 'string' },
               durationMs: { type: 'number' },
+              artifactRefs: { type: 'array', items: { type: 'object' } },
+              acceptance: { type: 'object' },
             },
             required: ['ok'],
           },
@@ -957,7 +1030,7 @@ export function apply(ctx, config = {}) {
           render: (_args, value) => [{
             type: 'text',
             text: value?.ok
-              ? `${String(value.text ?? 'dispatched')}\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
+              ? `${String(value.text ?? 'dispatched')}\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}${Array.isArray(value.artifactRefs) && value.artifactRefs.length ? `\n[附件] ${value.artifactRefs.map(a => `${a.name}(${a.size}B)`).join('、')}` : ''}${value.acceptance && typeof value.acceptance === 'object' ? `\n[验收] ${JSON.stringify(value.acceptance).slice(0, 1000)}` : ''}`
               : `${value?.status === 'timeout-pending'
                 ? 'dispatch timeout-pending: 本地等待超时，远端可能仍在运行；结果可经 federation_file 回传或稍后 federation_result 查询，勿直接重派'
                 : value?.status === 'peer-offline'
@@ -991,6 +1064,31 @@ export function apply(ctx, config = {}) {
           if (typeof args?.sessionId === 'string' && args.sessionId.trim()) {
             params.sessionId = args.sessionId.trim().slice(0, 128)
           }
+          // 0.0.26 结构化验收字段与副作用授权级别（只增 params 字段）。
+          const acceptance = Array.isArray(args?.acceptance)
+            ? args.acceptance.filter(f => typeof f === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(f)).slice(0, 32) : []
+          if (acceptance.length) params.fedAcceptance = acceptance
+          const allowedEffects = ['read-only', 'profile-write', 'full'].includes(args?.allowedEffects)
+            ? args.allowedEffects : 'full'
+          if (args?.allowedEffects) params.fedAllowedEffects = allowedEffects
+          // 附件随任务绑定：派活前分片送达对端，invoke 帧只带元数据（单帧 16KB 上限内）。
+          const attachmentPaths = Array.isArray(args?.attachments)
+            ? args.attachments.filter(p => typeof p === 'string' && p.trim()).slice(0, 8) : []
+          const artifactRefs = []
+          for (const raw of attachmentPaths) {
+            const p = path.resolve(raw.trim())
+            if (!isFileSendAllowed(p)) return { ok: false, code: 'invalid-params' }
+            let content
+            try { content = await fsReadFile(p) } catch { return { ok: false, code: 'not-found' } }
+            if (!Buffer.isBuffer(content) || content.length > fileTransfer.maxFileBytes) {
+              return { ok: false, code: 'payload-too-large' }
+            }
+            const name = path.basename(p)
+            const sent = await fileTransfer.send({ target, name, content })
+            if (!sent.ok) return { ok: false, code: sent.code ?? 'runtime-error' }
+            artifactRefs.push({ name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') })
+          }
+          if (artifactRefs.length) params.fedAttachments = artifactRefs
           if (runtimeModel.provider) params.provider = runtimeModel.provider
           if (runtimeModel.model) params.model = runtimeModel.model
           if (runtimeModel.reasoningEffort) params.reasoningEffort = runtimeModel.reasoningEffort
@@ -998,11 +1096,16 @@ export function apply(ctx, config = {}) {
           const inheritedVia = Array.isArray(exec?.agent?.federationVia)
             ? exec.agent.federationVia : undefined
           const callId = `tool-${randomUUID()}`
-          const running = invoke(target, 'agent', params, undefined, callId, inheritedVia)
+          // 每 target 串行队列：避免同目标并发派活 dispose 在途会话。
+          const running = queueOnTarget(target, () => invoke(target, 'agent', params, undefined, callId, inheritedVia))
           if (args?.wait === false) {
             // 后台派活：立即交还控制权，本地 agent 继续自己的活；结果进 asyncResults。
-            rememberAsyncResult(callId, target, running)
-            return { ok: true, status: 'pending', callId, text: `已后台派活给 ${target}；用 federation_result 查询 callId=${callId}` }
+            rememberAsyncResult(callId, target, running, { idempotencyKey: idemKey })
+            return {
+              ok: true, status: 'pending', callId,
+              ...(artifactRefs.length ? { artifactRefs } : {}),
+              text: `已后台派活给 ${target}；用 federation_result 查询 callId=${callId}`,
+            }
           }
           const res = await running
           if (exec?.signal?.aborted) return { ok: false, code: 'cancelled' }
@@ -1011,18 +1114,24 @@ export function apply(ctx, config = {}) {
             endedAt: res.endedAt, endedAtText: res.endedAtText, durationMs: res.durationMs,
           }
           return res.ok
-            ? { ok: true, text: String(res.text ?? ''), ...timeFields }
+            ? {
+                ok: true, text: String(res.text ?? ''), ...timeFields,
+                ...(artifactRefs.length ? { artifactRefs } : {}),
+                ...(res.acceptance !== undefined ? { acceptance: res.acceptance } : {}),
+              }
             : { ok: false, code: res.code ?? 'runtime-error', ...(res.status ? { status: res.status } : {}), ...timeFields }
         },
       }))
       // 后台派活结果回收：wait:false 的 dispatch 完成后从有界内存表取回，不影响同步派活。
       offs.push(scope.tools.register({
         name: 'federation_result',
-        description: 'Read the final result of a background federation dispatch (wait:false), by callId or the most recent results. Results are kept in a bounded in-memory table for this host process and optionally persisted under var/federation-results (use resultPath/read for full text).',
+        description: 'Read the final result of a background federation dispatch (wait:false), by callId, idempotencyKey, sessionId, or the most recent results. Results are kept in a bounded in-memory table for this host process and persisted under var/federation-results (use resultPath/read for full text).',
         parameters: {
           type: 'object',
           properties: {
             callId: { type: 'string', description: 'Optional: read this dispatch callId; omit to list the most recent results.' },
+            idempotencyKey: { type: 'string', description: 'Optional: look up persisted results by the exact idempotencyKey.' },
+            sessionId: { type: 'string', description: 'Optional: look up persisted results by the exact remote fed- sessionId.' },
             fullText: { type: 'boolean', description: 'Optional: with a callId, return the complete result text in one entry (avoids truncated snippets).' },
           },
           additionalProperties: false,
@@ -1051,10 +1160,23 @@ export function apply(ctx, config = {}) {
         },
         async execute(args) {
           const callId = typeof args?.callId === 'string' ? args.callId.trim() : ''
+          const idemKey = typeof args?.idempotencyKey === 'string' ? args.idempotencyKey.trim() : ''
+          const sessionId = typeof args?.sessionId === 'string' ? args.sessionId.trim() : ''
           const fullText = args?.fullText === true
-          const results = callId
-            ? (asyncResults.has(callId) ? [asyncResults.get(callId)] : [])
-            : [...asyncResults.values()].slice(-20).reverse()
+          let results
+          if (callId) {
+            const row = asyncResults.get(callId) || loadResultByCallId(callId)
+            results = row ? [row] : []
+          } else if (idemKey || sessionId) {
+            // 按落盘索引检索（进程重启后仍可用），只回最多 20 条。
+            results = readResultIndex()
+              .filter(r => (!idemKey || r.idempotencyKey === idemKey) && (!sessionId || r.sessionId === sessionId))
+              .slice(0, 20)
+              .map(r => loadResultByCallId(r.callId))
+              .filter(Boolean)
+          } else {
+            results = [...asyncResults.values()].slice(-20).reverse()
+          }
           const decorated = results.map(r => {
             const resultPath = RESULT_FILE_RE.test(r?.callId || '') ? path.join(resultDir, `${r.callId}.json`) : ''
             return { ...r, resultPath, fullText: fullText && !!callId }

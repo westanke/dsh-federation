@@ -20,7 +20,7 @@
  * @property {string} name
  * @property {boolean} online
  * @property {string[]} [capabilities]
- * @property {Record<string,string>} [env] 对端握手上报的简单环境画像（os/arch/language/runtime）
+ * @property {Record<string,string|string[]>} [env] 对端握手上报的简单环境画像（os/arch/language/runtime + 版本与工具边界）
  */
 
 /** 一次派活请求。capability 按 allowlist 授权，不在名单内由 daemon 拒绝。 */
@@ -29,7 +29,8 @@
  * @property {string} callId
  * @property {string} target
  * @property {string} capability
- * @property {Record<string, unknown>} [params]
+ * @property {number} [timeoutMs] 单次派活等待超时（1000-3600000ms），覆盖全局 invokeTimeoutMs（只增字段）
+ * @property {Record<string, unknown>} [params] 任务参数；0.0.26 只增可选字段：sessionId（续接）、fedAttachments（随任务附件的 name/size/sha256 元数据）、fedAcceptance（结构化验收字段）、fedAllowedEffects（read-only|profile-write|full）
  */
 
 /** 派活流式事件。text/value 是任务载荷（用户数据），不是错误文本。 */

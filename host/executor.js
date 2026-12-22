@@ -94,10 +94,21 @@ export const FED_DENIED_TOOLS = [
 export const FED_SUPPRESSED_SECTIONS = [
   'tool:goal', 'tool:schedule', 'tool:workflow', 'tool:ralph', 'tool:subagent', 'team:policy',
 ]
-function installFedExecutionGuards(agent) {
+/** read-only 副作用授权下额外禁用的写类工具（0.0.26，按帧收紧工具作用域）。 */
+export const FED_READ_ONLY_DENIED = [
+  'write', 'edit', 'apply_patch', 'bash', 'shell', 'exec',
+  'schedule_create', 'schedule_edit', 'workflow', 'subagent', 'subagent_fork',
+]
+export const ALLOWED_EFFECTS = ['read-only', 'profile-write', 'full']
+export function deniedToolsFor(allowedEffects) {
+  return allowedEffects === 'read-only'
+    ? [...new Set([...FED_DENIED_TOOLS, ...FED_READ_ONLY_DENIED])]
+    : FED_DENIED_TOOLS
+}
+function installFedExecutionGuards(agent, allowedEffects) {
   const actx = agent?.ctx
   if (!actx) return
-  try { actx.tools?.restrict?.({ deny: FED_DENIED_TOOLS }) } catch { /* 服务缺席时降级为 FED_GUARD + 工具层守卫 */ }
+  try { actx.tools?.restrict?.({ deny: deniedToolsFor(allowedEffects) }) } catch { /* 服务缺席时降级为 FED_GUARD + 工具层守卫 */ }
   for (const name of FED_SUPPRESSED_SECTIONS) {
     try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 同上 */ }
   }
@@ -188,6 +199,27 @@ function extractAssistantText(events) {
 }
 
 /**
+ * 从最终正文解析结构化验收回执（0.0.26）：取最后一个合法 JSON 代码块，
+ * 仅保留 acceptance 指定的字段，避免把自由文本塞进结构化结果。
+ */
+export function extractAcceptance(text, fields) {
+  if (typeof text !== 'string' || !Array.isArray(fields) || fields.length === 0) return undefined
+  const names = fields.filter(f => typeof f === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(f)).slice(0, 32)
+  if (!names.length) return undefined
+  let parsed = null
+  for (const hit of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    try {
+      const obj = JSON.parse(hit[1].trim())
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsed = obj
+    } catch { /* 忽略非 JSON 代码块 */ }
+  }
+  if (!parsed) return null
+  const out = {}
+  for (const name of names) if (Object.prototype.hasOwnProperty.call(parsed, name)) out[name] = parsed[name]
+  return out
+}
+
+/**
  * 构造真实 agent 执行器。
  * @param ctx Cordis Context（插件 apply 的 ctx），需能拿到 agentLoop / agentPresets。
  * @param options { provider, model, reasoningEffort?, cwd?, timeoutMs?, capabilities? }
@@ -259,14 +291,28 @@ export function createAgentExecutor(ctx, options = {}) {
   // 同会话切换（用户 2026-12-21 追加）：回退复用 state.agent，用内核 agent.model.select()
   // 在当前会话切模型 + followup 重投同一任务；sessionId 全程固定，绝不新开会话。
   // 不在此处 emit：由 run 的成功分支统一 emit，避免失败重试留下重复正文。
-  async function attempt(selection, state, { prompt, contextText, signal }) {
+  async function attempt(selection, state, { prompt, contextText, signal, fedAttachments, fedAcceptance, fedAllowedEffects }) {
     const { provider, model, reasoningEffort } = selection
     const modelSelection = {
       provider,
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     }
-    const messageText = FED_GUARD + (contextText
+    // 0.0.26 附加上下文只增不改 wire：附件清单、验收字段、副作用授权级别。
+    let extra = ''
+    if (Array.isArray(fedAttachments) && fedAttachments.length) {
+      const list = fedAttachments.slice(0, 8).map(a => `${a.name}(${a.size}B, sha256:${String(a.sha256 || '').slice(0, 16)})`).join('、')
+      extra += `\n\n【随任务收到的附件】已通过 file-transfer 送达本机接收目录：${list}。可用 federation_file 的 read 动作按文件名读取正文。`
+    }
+    if (Array.isArray(fedAcceptance) && fedAcceptance.length) {
+      extra += `\n\n【验收回执要求】请在最终回复末尾附一个 JSON 代码块，至少包含字段：${fedAcceptance.join('、')}。`
+    }
+    if (fedAllowedEffects && fedAllowedEffects !== 'full') {
+      extra += fedAllowedEffects === 'read-only'
+        ? '\n\n【副作用授权】read-only：仅只读审查，禁止写文件、安装软件、改配置、启停服务。'
+        : '\n\n【副作用授权】profile-write：允许在隔离 profile 内安装/重载，禁止越界改动。'
+    }
+    const messageText = FED_GUARD + extra + (contextText
       ? `以下是之前的对话上下文：\n${contextText}\n\n当前任务：\n${prompt}`
       : prompt)
 
@@ -299,7 +345,7 @@ export function createAgentExecutor(ctx, options = {}) {
         // 把链挂到 agent，工具层派活时读它续传；挂不上（冻结对象）只降级，不影响主流程。
         try { state.agent.federationVia = state.via.slice() } catch { /* 降级 */ }
         // 派活会话屏蔽内核引导段 + 隐藏/禁用续跑与再派活工具（A1/A2 硬守卫）。
-        installFedExecutionGuards(state.agent)
+        installFedExecutionGuards(state.agent, fedAllowedEffects)
       } catch {
         return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
       }
@@ -447,11 +493,15 @@ export function createAgentExecutor(ctx, options = {}) {
           const selection = candidates[i]
           const { outcome, retryable } = await attempt(selection, state, {
             prompt, contextText, signal,
+            fedAttachments: params.fedAttachments,
+            fedAcceptance: params.fedAcceptance,
+            fedAllowedEffects: ALLOWED_EFFECTS.includes(params.fedAllowedEffects) ? params.fedAllowedEffects : 'full',
           })
           lastOutcome = outcome
           if (outcome.ok) {
             // 只在成功时 emit 正文（失败尝试不 emit，避免重复内容）。
             const text = outcome.result.text
+            const acceptance = extractAcceptance(text, params.fedAcceptance)
             const chunkSize = 240
             for (let j = 0; j < text.length; j += chunkSize) {
               if (signal?.aborted) return stamp({ ok: false, code: 'cancelled' })
@@ -462,6 +512,7 @@ export function createAgentExecutor(ctx, options = {}) {
               result: {
                 text,
                 sessionId: outcome.result.sessionId,
+                ...(acceptance !== undefined ? { acceptance } : {}),
                 empty: false,
                 capabilities,
                 model: selection.model || null,

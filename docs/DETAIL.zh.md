@@ -139,3 +139,14 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 把在线对端当本机智能团队成员管理：`federation_team`（list/set/remove）维护 peerId → `{role, description}` 的角色画像，按宪法 §1.2 属于【本机设置】，有界 64 条，落盘 `var/federation-team.json`（可配 `teamStoreDir`），**不做跨主机同步**，不采集路径/IP/令牌；`federation-peers` system prompt 对在线成员追加 `role: …` 与职责，让本地 agent 知道该派给谁。新增 `federation_tasks` 任务板：把 `daemon.statusSnapshot()` 的在途任务与 `asyncResults` 的已完成结果按 callId 合并，带 peer/role/status/text/绝对时间，支持 `callId`/`peer`/`role`/`status` 过滤——后台派活后可继续干活、随时回看任务板。两个新工具加入派活会话 `FED_DENIED_TOOLS`，防止被派活方反向管理本机成员。回归 `test/team-management.mjs`（角色落盘、prompt 注入、任务板按角色过滤）。
 
 面板可视化与本机管理面：`/federation/team`（GET/POST/DELETE）与 `/federation/tasks`（GET 按 callId/peer/role/status 过滤）是本机管理面端点（宪法 §1.1 例外，不跨主机同步），供设置页顶部「智能团队」卡片渲染成员角色编辑与任务板；`/federation/peers` 对在线成员带 `role`/`description`。输入框工具行与输入框下方状态条统一 `border-radius:999px` 胶囊样式，浮层列成员角色徽章与最近任务，点开可直接快速派活。回归 `test/team-ui-api.mjs`。
+
+### 第三批：附件绑定 / 验收回执 / 副作用分级 / 串行队列（0.0.26 未发布）
+
+沿用只增字段、不改 wire 语义的兼容纪律，`invoke` 帧与 `params` 只增可选字段，固定失败码集合不变：
+
+- **附件随任务绑定**：`federation_dispatch` 增 `attachments?: string[]`（本地路径，受 `isFileSendAllowed` 白名单与 `fileTransfer.maxFileBytes` 约束）。派活前逐件经 `fileTransfer.send` 分片送达对端，invoke 帧 `params.fedAttachments` 只带 `{name,size,sha256}` 元数据（单帧 16KB 上限内）；对端 executor 在首条 user message 注入已收到附件清单，提示用 `federation_file read` 读取；回执带 `artifactRefs`。
+- **结构化验收回执**：`federation_dispatch` 增 `acceptance?: string[]`（期望字段名），经 `params.fedAcceptance` 传对端，executor 在 prompt 要求最终回复末尾附 JSON 代码块，成功后解析并按字段收敛成 `acceptance` 回执；`federation_result` 可按 `idempotencyKey`/`sessionId` 从落盘索引检索。
+- **副作用权限分级**：`federation_dispatch` 增 `allowedEffects?: 'read-only'|'profile-write'|'full'`，经 `params.fedAllowedEffects` 传对端；`read-only` 在 `FED_DENIED_TOOLS` 基础上动态追加写类工具禁用并附授权级别提示，默认 `full` 保持旧行为。
+- **每 target 串行队列**：`federation_dispatch` 工具层按 target 串行（有界，每 target 最多 8 个待执行），避免并发派活 dispose 在途会话；REST `/federation/invoke/batch` 不经过该工具层，合法 batch 并发语义不变。
+
+回归 `test/third-batch.mjs`（新增：附件元数据/白名单、acceptance 解析、read-only 禁写、串行队列、结果索引）。
