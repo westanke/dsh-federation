@@ -12,6 +12,8 @@
 
 插件页 → 插件市场 → 搜索 `dsh-federation` → 安装最新版。装完在插件页出现「联邦网络」tab；未填节点 ID 时显示「未启用」属正常。
 
+命令行：`dsh plugin --profile web add dsh-federation`（桌面端把 `web` 换成 `desktop`）。
+
 ## 联机三句话
 
 - **每台必须不同**：节点 ID `peerId`。
@@ -39,3 +41,5 @@
 欢迎提 issue / PR：[Gitee 主仓](https://gitee.com/westanke/dsh-federation) · [GitHub 镜像](https://github.com/westanke/dsh-federation)。改 bug 先开 issue，公开文本只写事实。
 
 代码原创，图标与预览图为原创 SVG。
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。

@@ -12,6 +12,8 @@ Connect multiple DSH servers into one network: **dispatch work to each other, ch
 
 Plugin page → Market → search `dsh-federation` → install the latest version. A **Federation** tab appears; "Not enabled" before setting a node ID is normal.
 
+CLI: `dsh plugin --profile web add dsh-federation` (use `desktop` instead of `web` on the desktop profile).
+
 ## Three linking rules
 
 - **UNIQUE per host**: node ID `peerId`.
@@ -39,3 +41,5 @@ The settings panel only holds settings; dispatch, rooms, and files live in chat.
 Issues and PRs welcome: [Gitee main](https://gitee.com/westanke/dsh-federation) · [GitHub mirror](https://github.com/westanke/dsh-federation). Open an issue before code changes; public text sticks to facts.
 
 Original code; icon and preview image are original SVG.
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information on that site.
