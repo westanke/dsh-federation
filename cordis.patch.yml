@@ -5,7 +5,6 @@
         # 联邦 daemon 显式启用：填 peerId + listenPort 才启动，否则面板显示「未启用」。
         # 两端各自配不同的 peerId/listenPort，allowedPeers 互列对方，一端配 dialHost/dialPort 主动拨号。
         peerId: ''
-        name: 'DSH'
         listenPort: 0
         # 直连绑定地址：127.0.0.1=仅本机；0.0.0.0=跨主机监听（必须配 authToken）
         listenHost: '127.0.0.1'
@@ -14,8 +13,8 @@
         dialPort: 0
         # 共享密钥：直连监听非回环或 iroh 模式必填（首帧 hello 握手鉴权）
         authToken: ''
-        # 传输模式：direct=直连 TCP（默认）；iroh=iroh-serve 纯 TCP 隧道（跨 NAT）；mesh=多节点互联
-        transportMode: 'direct'
+        # 传输模式：iroh=P2P 隧道（默认，跨 NAT）；direct=直连 TCP；mesh=多节点互联
+        transportMode: 'iroh'
         # iroh 模式配置：
         #   serve 端：本机 listenPort 作为 iroh --target，ticket 在 /federation/iroh-ticket 读取；
         #   dial  端：irohTicket 填对端 ticket，irohLocalPort 是本地转发端口（0=自动选）。
@@ -39,7 +38,7 @@
         # ---- Git 仓库会合（rendezvousBackend: git，替代常驻 HTTP 会合服务）----
         # 私有仓库 westanke/federation-RENDEZVOUS 已建好；每台主机在 tickets/ 下
         # 按硬件 ID 固定命名一个文件写自己的 ticket，dial 端轮询目录读对端。
-        rendezvousBackend: 'http'   # http | git
+        rendezvousBackend: 'git'    # git（默认）| http
         gitPlatform: 'gitee'        # gitee | github | atomgit
         gitOwner: 'westanke'
         gitRepo: 'federation-RENDEZVOUS'

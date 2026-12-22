@@ -196,6 +196,9 @@ test/*.mjs               ← e2e（17 套）
 
 > 新坑位：名字加进上面清单 + 原文写进 `docs/DETAIL.zh.md` 并补 `### 同名` 锚点。
 
+- `派活约束与成员清单在 system prompt 里打架` — `FED_GUARD` 自 0.0.15 走 user message 前缀，但 system prompt 的 `federation-peers` 仍写着「可派活」，两套相反指令并存且与任务正文同 role。0.0.21 把 `FED_GUARD` 导出为单一来源：`federation-peers` 按会话条件返回空串，`federation-exec-guard` 按同一条件返回 `FED_GUARD`，判定复用工具层 `isFederationDescendant(session?.id, session?.header, subagentParents)`（含子 agent 谱系与 `session` 缺席 fail-closed），executor 前缀保留兜底、硬守卫不动。回归 `test/fed-guard-prompt.mjs`。
+- `内核工具引导段在派活会话里和 FED_GUARD 对撞` — 内核 `tool:goal`/`tool:schedule`/`tool:workflow`/`tool:ralph`/`tool:subagent`/`team:policy` 的 order 2400–2800 排在 `federation-exec-guard`(590) 之后，教模型建目标/派生子 agent/定时续跑；`@成员` 触发器与 REST `/federation/invoke` 又能绕过工具层 `dispatch-loop-guard`。0.0.21 在派活 agent 的 `agent.ctx` 装作用域级硬守卫（`tools.restrict({deny})` + 同名 `systemPrompt.section` 空文本覆盖，普通会话零影响），`@成员` 按 `session.sessionId` 拒绝 `fed-` 且 REST 带 `sessionId`/`via` 兜底；另修工具描述指向空 section、失败回执丢时间、patch 默认漂移与 `name`/「房间码」残留。回归 `test/fed-contradictions.mjs`。
+
 ---
 
 ## 7. 制度来源

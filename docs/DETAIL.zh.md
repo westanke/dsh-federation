@@ -109,3 +109,19 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 ### 子 agent 派生绕过 fed- 守卫
 
 内核 `childSessionMeta()`（`dsh-subagent/src/child-agent.ts:127-144`）只挑 cwd/agentPreset/parentSession/origin/delegationDepth 五个白名单字段，插件写在派活会话上的自定义 meta 不会随子 agent 继承；因此被派活方只要用 `subagent` 派生一个子 agent，就能拿非 `fed-` 的 sessionId 再调 `federation_dispatch`，绕过工具守卫。0.0.19 改为：插件订阅内核 `subagent/start` 事件（`info.id` → `info.parentSessionId`）维护有界谱系图，工具守卫调用纯函数 `isFederationDescendant(sessionId, header, parents)`（`host/loop-guard.js`），沿谱系上溯至多 16 跳，任何一跳命中 `fed-` 即拒；事件边还没到时用 `header.origin === 'subagent' && /^fed-/i.test(header.parentSession)` 兜底；`sessionId` 缺失 fail-closed。判定抽成纯函数便于单测多代链。回归 `test/loop-guard.mjs`（新增第三代子 agent / header 兜底 / fail-closed 断言）。注意 `parentSession` 单独不足以分类（side/rewind 也有），以 `origin === 'subagent'` 为准。
+
+### 派活约束与成员清单在 system prompt 里打架
+
+`FED_GUARD` 自 0.0.15 起以文本前缀拼进派活会话首条 user message（`host/executor.js`），但同一会话的 system prompt 仍有 `federation-peers` section（`index.js`，成员清单 + "can be dispatched tasks via the federation_dispatch tool"），两套相反指令并存；任务正文与禁止约束又同属 user role，抗提示注入较弱。0.0.21 把 `FED_GUARD` 提到模块级导出，executor 与 `index.js` 共用一份文案：`federation-peers`（order 600）改为按会话条件返回空串，`federation-exec-guard`（order 590）按会话条件返回 `FED_GUARD`；判定复用工具层同一个 `isFederationDescendant(session?.id, session?.header, subagentParents)`，因此派活根会话、多代子 agent 与 header 兜底场景全部覆盖，`session` 缺席 fail-closed（不发清单、仍带约束）。executor 首条 user message 前缀保留作兜底（A+B 双保险），硬守卫（`fed-` / `dispatch-loop-guard` / `goal disarm` / `via` / 谱系）全部不变——prompt 只降低违规尝试，不替代执行层拦截。回归 `test/fed-guard-prompt.mjs`（真正调用 `apply()` 捕获两段 section 的 `text(context)` 逐场景断言）。
+
+### 派活约束同类矛盾全修（0.0.21 追加）
+
+排查报告《调查报告-派活约束同类矛盾排查-20261222.md》列出 7 处同类矛盾，本轮一并修掉，回归 `test/fed-contradictions.mjs`（42 套 e2e 全绿）：
+
+1. **内核工具引导段对撞（A1）**：内核 `tool:goal`(2400) / `tool:schedule`(2500) / `tool:workflow`(2600) / `tool:ralph`(2700) / `tool:subagent`(2800) / `team:policy`(600) 均指导模型建目标、派生子 agent 或定时续跑，且排序在 `federation-exec-guard`(590) 之后。0.0.21 在 `host/executor.js` 对派活 agent 的 `agent.ctx`（内核「每 agent 作用域」，普通会话零影响）装作用域级硬守卫：`tools.restrict({deny: FED_DENIED_TOOLS})` 同时隐藏并禁止 `create_goal`/`update_goal`/`schedule_*`/`subagent`/`subagent_fork`/`workflow`/`ralph`/`team_task_create`/`federation_dispatch`；同名 `systemPrompt.section({name, order:0, text:()=>''})` 覆盖上述引导段（内核「最近作用域胜出」）。`goal/changed` disarm 保留兜底。
+2. **工具描述指向空段（A2）**：`federation_dispatch` / `federation_status` 描述与参数说明不再引用派活会话已隐藏的 "Federated peers" section，改为中性的「在线 peer 的精确 id」；`FED_GUARD` 点名 `@成员 快捷派活` 也在禁止之列。
+3. **`@成员` 触发器绕过（A3）**：`client.js` 的 `serializeRef` 不再注入「Dispatch tasks with...」指令；`matchEnter` 按内核 `project()` 传入的 `session.sessionId`（兼容 `id`）识别 `fed-` 前缀并拒绝拦截，请求体带 `sessionId`；`index.js` REST `/federation/invoke` 对 `fed-` 前缀 `sessionId` fail-closed 回 `dispatch-loop-guard`，并透传 `body.via` 供跨节点环检测。
+4. **失败回执绝对时间（B1）**：`federation_dispatch.output.render` 失败分支补拼 `[派活回执] 开始于 … · 完成于 …`，与 `executor.js` / `invoke()` / `client.js receiptLine` 口径一致。
+5. **包内配置模板默认（B2）**：`cordis.patch.yml` 默认改为 `transportMode: 'iroh'` + `rendezvousBackend: 'git'`，与 `index.js` 代码默认及面板联机规则一致（活跃 profile 已是该值，不受影响）。
+6. **配置/文案残留（B3）**：移除 `EDITABLE_CONFIG.name` 与 `/federation/config` 的 `editable.name`、`client.js` 死文案与联机规则中不存在的「房间码」，`cordis.patch.yml` 去掉 `name` 行；`config.name` 仅保留旧配置兼容读取，显示名默认取 `peerId`。
+7. **`file` 高危边界口径（C1）**：`host/permission.js` 与 `index.js` 明确 `decide()` 只裁决**入站能力帧**（`invoke` capability，及可选 `fileAuthRequired=true` 时的入站 `file-offer`）；本机用户主动经 `federation_file` 工具发起的**出站发送**由路径白名单 / 体积上限 / sha256 约束，不走 `decide()`。默认不开 `fileAuthRequired` 以保持兼容，避免打断现有文件传输；边界已写进代码注释、工具描述与本节。

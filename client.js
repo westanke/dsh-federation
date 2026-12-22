@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
         settingsRulesTitle: 'Linking rules',
         rulesUnique: 'UNIQUE per node', rulesMatch: 'MATCH on both ends', rulesLocal: 'LOCAL ONLY',
         rulesUniqueItems: 'Node ID — must differ from every peer.',
-        rulesMatchItems: 'Shared token, transport mode, rendezvous backend, room code, Git platform & repo.',
+        rulesMatchItems: 'Shared token, transport mode, rendezvous backend, Git platform & repo.',
         rulesLocalItems: 'Listen port and peer lists (port just needs to be free on this machine).',
         badgeUnique: 'Unique', badgeMatch: 'Match', badgeLocal: 'Local', badgeSecret: 'Credential',
         settingsAuto: 'Auto-detected', settingsFrom: 'source', settingsSet: 'set', settingsUnset: 'not set',
@@ -48,13 +48,12 @@ window.__ModuleLoader__.load({
         fRendezvousBackend: 'Rendezvous', fRendezvousUrl: 'Rendezvous URL', fRendezvousToken: 'Rendezvous token',
         fGitPlatform: 'Git platform', fGitOwner: 'Git owner', fGitRepo: 'Git repo',
         fHostId: 'Host ID', fGitToken: 'Git token', fIrohBinary: 'iroh binary', fIrohTicket: 'iroh ticket',
-        fModel: 'Default model', fName: 'Display name', fSecretHint: 'leave blank to keep current',
+        fModel: 'Default model', fSecretHint: 'leave blank to keep current',
         fCwd: 'Working directory', hCwd: '[LOCAL ONLY] Directory for dispatched agent sessions. Empty = host default. Set to your usual DSH workspace so sessions are easy to find.',
         grpBasic: 'Basic', grpNetwork: 'Network & peers', grpRendezvous: 'Discovery', grpModel: 'Models & advanced',
         grpAuto: 'Auto-detected', settingsCompact: 'Expand a section to edit. Hover a label for details.',
         // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
         hPeerId: '[UNIQUE] Node ID of this host; must differ from every peer.',
-        hName: 'Display name shown to peer nodes.', dName: 'DSH',
         hListenPort: '[LOCAL ONLY] Local TCP port. Leave blank or 0 = default 43010; only needs to be free on this machine.', dListenPort: '43010',
         hListenHost: 'Bind address. 127.0.0.1 = local only; 0.0.0.0 = all interfaces.',
         hTransport: '[MATCH BOTH] Transport mode: direct (TCP), iroh (P2P tunnel), mesh (full mesh).',
@@ -100,7 +99,7 @@ window.__ModuleLoader__.load({
         settingsRulesTitle: '联机规则',
         rulesUnique: '每台主机必须不同', rulesMatch: '两端必须一致', rulesLocal: '本机设置即可',
         rulesUniqueItems: '节点 ID —— 必须与其它节点都不同。',
-        rulesMatchItems: '共享密钥、传输模式、会合方式、房间码、Git 平台与仓库。',
+        rulesMatchItems: '共享密钥、传输模式、会合方式、Git 平台与仓库。',
         rulesLocalItems: '监听端口和节点名单（端口只要本机不冲突）。',
         badgeUnique: '每台唯一', badgeMatch: '两端一致', badgeLocal: '本机设置', badgeSecret: '本机凭据',
         settingsAuto: '自动获取', settingsFrom: '来源', settingsSet: '已设置', settingsUnset: '未设置',
@@ -112,13 +111,12 @@ window.__ModuleLoader__.load({
         fRendezvousBackend: '会合方式', fRendezvousUrl: '会合服务地址', fRendezvousToken: '会合令牌',
         fGitPlatform: 'Git 平台', fGitOwner: 'Git 所有者', fGitRepo: 'Git 仓库',
         fHostId: '主机 ID', fGitToken: 'Git 令牌', fIrohBinary: 'iroh 程序', fIrohTicket: 'iroh ticket',
-        fModel: '默认模型', fName: '显示名称', fSecretHint: '留空表示保持不变',
+        fModel: '默认模型', fSecretHint: '留空表示保持不变',
         fCwd: '工作目录', hCwd: '【本机设置】派活会话落在哪个目录。留空 = 跟随宿主默认；建议填你常用的 DSH 工作目录，会话更容易找到。',
         grpBasic: '基本', grpNetwork: '网络与节点', grpRendezvous: '会合发现', grpModel: '模型与高级',
         grpAuto: '自动获取', settingsCompact: '展开分组编辑；鼠标悬停字段名看说明。',
         // 用途说明 + 默认值：每个可设置项一行小字，默认值写进 placeholder。
         hPeerId: '【每台唯一】本主机的节点 ID，必须与其它节点都不同。',
-        hName: '对端节点看到的显示名称。', dName: 'DSH',
         hListenPort: '【本机设置】联邦 daemon 的本地 TCP 端口；留空或 0 = 默认 43010（非常用端口）。同机多实例需各自不同。', dListenPort: '43010',
         hListenHost: '绑定地址。127.0.0.1 = 仅本机；0.0.0.0 = 所有网卡。',
         hTransport: '【两端一致】传输模式：direct（TCP）/ iroh（P2P 隧道）/ mesh（全互联）。互相通信的节点用同一模式。',
@@ -862,12 +860,12 @@ window.__ModuleLoader__.load({
         const t = pick(readLocaleId(locale))
         const peer = cache.peers.find(p => p.id === ref)
         const env = peer ? envText(peer.env) : ''
-        const lines = [
-          `<federation-peer id="${ref}"${peer?.name && peer.name !== ref ? ` name="${peer.name}"` : ''}>`,
-          `Online federated DSH peer. Dispatch tasks with the federation_dispatch tool (target="${ref}").`,
-          env ? `Self-reported environment: ${env}.` : '',
-          `</federation-peer>`,
-        ]
+      const lines = [
+        `<federation-peer id="${ref}"${peer?.name && peer.name !== ref ? ` name="${peer.name}"` : ''}>`,
+        `Online federated DSH peer (id="${ref}").`,
+        env ? `Self-reported environment: ${env}.` : '',
+        `</federation-peer>`,
+      ]
         void signal
         return Promise.resolve(lines.filter(Boolean).join('\n'))
       }
@@ -909,7 +907,12 @@ window.__ModuleLoader__.load({
         },
         // 「@成员 任务」整行提交时拦截，直接派活给对端（不走本地 agent）。
         async matchEnter(session, line, signal, envelope) {
-          void session; void envelope
+          void envelope
+          // A3：派活会话（fed- 前缀）禁止再派活，和工具层 dispatch-loop-guard 同源；
+          // 内核 InputTriggerController.project() 传 { sessionId }，兼容 id 形态。
+          const sid = typeof session?.sessionId === 'string' ? session.sessionId
+            : (typeof session?.id === 'string' ? session.id : '')
+          if (/^fed-/i.test(sid)) return undefined
           const trimmed = String(line || '').trim()
           const m = trimmed.match(/^@([A-Za-z0-9_-]+)\s*([\s\S]*)$/)
           if (!m) return undefined
@@ -931,7 +934,11 @@ window.__ModuleLoader__.load({
                 try {
                   const res = await fetch('/federation/invoke', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ target, capability: 'agent', params: { prompt: promptText } }),
+                    body: JSON.stringify({
+                      target, capability: 'agent', params: { prompt: promptText },
+                      ...(sid ? { sessionId: sid } : {}),
+                      ...(Array.isArray(session?.federationVia) ? { via: session.federationVia } : {}),
+                    }),
                     signal,
                   })
                   const data = await res.json()

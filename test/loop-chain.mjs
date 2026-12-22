@@ -11,8 +11,9 @@ import { LocalTcpTransport } from '../host/local-transport.js'
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
 async function main() {
-  const aT = new LocalTcpTransport({ peerId: 'A', listenPort: 44450, allowedPeers: ['B'] })
-  const bT = new LocalTcpTransport({ peerId: 'B', listenPort: 44451, allowedPeers: ['A'], dialTo: { host: '127.0.0.1', port: 44450 } })
+  // 用高位端口段避开本机常驻 iroh-serve 自动占用的 44450 左右端口（曾致 EADDRINUSE 假红）
+  const aT = new LocalTcpTransport({ peerId: 'A', listenPort: 44650, allowedPeers: ['B'] })
+  const bT = new LocalTcpTransport({ peerId: 'B', listenPort: 44651, allowedPeers: ['A'], dialTo: { host: '127.0.0.1', port: 44650 } })
   let runs = 0
   const a = new FederationDaemon({
     identity: { id: 'A', name: 'A', online: true }, transport: aT, permissionMode: 'bypass',

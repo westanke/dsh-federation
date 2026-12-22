@@ -65,6 +65,43 @@ const CONTEXT_MAX_CHARS = 16000
 const CONTEXT_ITEM_MAX_CHARS = 2000
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/
 
+// 联邦派活防循环提示词约束（2026-12-21 事故，0.0.21 提到模块级供 index.js 的
+// systemPrompt.section 复用，避免两处文案漂移）：executor 拼进首条 user message，
+// index.js 按会话条件放进 system prompt；两者共用这一份文本。
+export const FED_GUARD = [
+  '【联邦执行约束 · 最高优先级】',
+  '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
+  '严禁调用 federation_dispatch 或任何联邦派活工具（本会话已隐藏该类工具）；严禁把本任务或任何子任务派给其它节点，包括 @成员 快捷派活。',
+  '严禁用 goal 自动续跑本任务：禁止 create_goal / update_goal(resume) 重新武装目标，禁止用定时任务或任何「重启后自动继续」机制推进本任务。',
+  '严禁派生 subagent / 子 agent 来绕过上述约束；无论主 agent 还是子 agent，都不得再派活或建目标。',
+  '请在本轮一次性完成全部工作并给出最终结果；违反以上约束会造成派活死循环或重复执行。',
+  '',
+].join('\n')
+
+/**
+ * 派活会话作用域级硬守卫（0.0.21 A1）：内核各工具引导段与 FED_GUARD 对撞，
+ * 且 order 2400–2800 排在 federation-exec-guard(590) 之后；仅靠 prompt 顺序压不住。
+ * agent.ctx 是内核给单个 agent 的作用域上下文：systemPrompt.section 同名注册「最近作用域胜出」，
+ * tools.restrict({deny}) 对继承工具同时隐藏并禁止执行，普通会话完全不受影响。
+ */
+export const FED_DENIED_TOOLS = [
+  'create_goal', 'update_goal',
+  'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+  'subagent', 'subagent_fork', 'workflow', 'ralph', 'team_task_create',
+  'federation_dispatch',
+]
+export const FED_SUPPRESSED_SECTIONS = [
+  'tool:goal', 'tool:schedule', 'tool:workflow', 'tool:ralph', 'tool:subagent', 'team:policy',
+]
+function installFedExecutionGuards(agent) {
+  const actx = agent?.ctx
+  if (!actx) return
+  try { actx.tools?.restrict?.({ deny: FED_DENIED_TOOLS }) } catch { /* 服务缺席时降级为 FED_GUARD + 工具层守卫 */ }
+  for (const name of FED_SUPPRESSED_SECTIONS) {
+    try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 同上 */ }
+  }
+}
+
 /** ISO 8601 绝对时间（无参=当前时刻）；回执用，替代只给耗时秒数。 */
 function isoTime(ts) {
   const d = ts === undefined ? new Date() : (ts instanceof Date ? ts : new Date(ts))
@@ -189,20 +226,6 @@ export function createAgentExecutor(ctx, options = {}) {
   // 始终带上 cwd：即使上面都取不到，也传空串（非 undefined），避免落 _no-cwd 分区。
   const meta = { cwd }
 
-  // 联邦派活防循环（2026-12-21 事故）：executor 只执行「入站派活」，
-  // 必须禁止 agent 把任务/子任务再派给其它节点，否则两端会互相拆任务再派回，形成死循环。
-  // 新建会话用 fed- 前缀标记「本会话是联邦派活创建的」，供 federation_dispatch 硬拦截；
-  // 显式传入的 sessionId（续接）原样保留，不破坏续接语义。
-  const FED_GUARD = [
-    '【联邦执行约束 · 最高优先级】',
-    '本任务由 dsh-federation 从其它 DSH 节点派发，你正处于「被派活方」执行位置。',
-    '严禁调用 federation_dispatch 或任何联邦派活工具；严禁把本任务或任何子任务派给其它节点。',
-    '严禁用 goal 自动续跑本任务：禁止 create_goal / update_goal(resume) 重新武装目标，禁止用定时任务或任何「重启后自动继续」机制推进本任务。',
-    '严禁派生 subagent / 子 agent 来绕过上述约束；无论主 agent 还是子 agent，都不得再派活或建目标。',
-    '请在本轮一次性完成全部工作并给出最终结果；违反以上约束会造成派活死循环或重复执行。',
-    '',
-  ].join('\n')
-
   // goal guard 只装一次，绑回退循环里那个固定 agent（闭包读 state.agent，重建后自动指向新 agent）。
   function installGoalGuard(state) {
     if (state.guardInstalled) return
@@ -274,6 +297,8 @@ export function createAgentExecutor(ctx, options = {}) {
         state.agent = await ctx.agentLoop.create(state.sessionId, modelSelection, meta)
         // 把链挂到 agent，工具层派活时读它续传；挂不上（冻结对象）只降级，不影响主流程。
         try { state.agent.federationVia = state.via.slice() } catch { /* 降级 */ }
+        // 派活会话屏蔽内核引导段 + 隐藏/禁用续跑与再派活工具（A1/A2 硬守卫）。
+        installFedExecutionGuards(state.agent)
       } catch {
         return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
       }

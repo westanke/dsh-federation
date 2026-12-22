@@ -20,7 +20,7 @@ import { MeshTransport, MeshManager } from './host/mesh-transport.js'
 import { RoomStore } from './host/room-store.js'
 import { InvokeStore } from './host/invoke-store.js'
 import { AuditLog } from './host/audit-log.js'
-import { createAgentExecutor } from './host/executor.js'
+import { createAgentExecutor, FED_GUARD } from './host/executor.js'
 import { isFederationDescendant } from './host/loop-guard.js'
 import { ADVERTISED_CAPABILITIES } from './host/capabilities.js'
 import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
@@ -86,7 +86,6 @@ const readBody = req => new Promise((resolve, reject) => {
  */
 const EDITABLE_CONFIG = {
   peerId: v => typeof v === 'string' && v.length <= 128,
-  name: v => typeof v === 'string' && v.length <= 64,
   listenHost: v => v === '127.0.0.1' || v === '0.0.0.0',
   listenPort: v => Number.isInteger(v) && v >= 0 && v <= 65535,
   transportMode: v => ['direct', 'iroh', 'mesh'].includes(v),
@@ -118,7 +117,8 @@ const EDITABLE_CONFIG = {
       && (x.highRiskGranted === undefined || typeof x.highRiskGranted === 'boolean')),
   // 待审批超时（ms）：0..600000，0 由 daemon 取默认 30000。
   approvalTimeoutMs: v => Number.isInteger(v) && v >= 0 && v <= 600000,
-  // 文件传输高危门禁（S2）：开启后 file-offer 必须过 decide()，默认关闭保持兼容。
+  // 文件传输高危门禁（S2）：开启后入站 file-offer 必须过 decide()；默认关闭保持兼容。
+  // 本机 federation_file 工具是用户主动出站发送，由路径白名单/体积/sha256 约束，不走 decide()。
   fileAuthRequired: v => typeof v === 'boolean',
   // 幂等键持久化目录：留空=纯内存；非空=JSONL 落盘（相对工作区）。
   idempotencyDir: v => typeof v === 'string' && v.length <= 512,
@@ -244,7 +244,7 @@ export function apply(ctx, config = {}) {
       kind: 'exact', path: '/federation/config',
       handler: (_req, res) => {
         const editable = {
-          peerId, name, listenPort, listenHost, transportMode: mode,
+          peerId, listenPort, listenHost, transportMode: mode,
           allowedPeers,
           blockedPeers,
           rendezvousBackend, rendezvousUrl, rendezvousNetwork,
@@ -736,20 +736,30 @@ export function apply(ctx, config = {}) {
     })
     if (offSubagentStart) offs.push(offSubagentStart)
     if (typeof scope.systemPrompt?.section === 'function') {
+      // 派活会话上下文（0.0.20）：消除「system 让派活 vs user 禁派活」的自相矛盾。
+      // 判定与工具层硬守卫同源（含多代子 agent 谱系与 header 兜底）；session 缺席时
+      // isFederationDescendant 返回 true（fail-closed）：不发成员清单、仍带约束。
+      const fedSession = ({ session } = {}) =>
+        isFederationDescendant(session?.id, session?.header, subagentParents)
       offs.push(scope.systemPrompt.section({
         name: 'federation-peers',
         order: 600,
-        text: () => membersPrompt(),
+        text: (context) => fedSession(context) ? '' : membersPrompt(),
+      }))
+      offs.push(scope.systemPrompt.section({
+        name: 'federation-exec-guard',
+        order: 590,
+        text: (context) => fedSession(context) ? FED_GUARD : '',
       }))
     }
     if (typeof scope.tools?.register === 'function') {
       offs.push(scope.tools.register({
         name: 'federation_dispatch',
-        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the peer ids listed in the "Federated peers" system section. Only dispatch to peers that are online; the peer id is the exact id from that list.',
+        description: 'Dispatch a task to an online federated DSH peer agent and return its result. Use the exact peer id of an online peer (peer ids are unique host identifiers). Only dispatch to peers that are online.',
         parameters: {
           type: 'object',
           properties: {
-            target: { type: 'string', description: 'Exact peer id from the Federated peers list.' },
+            target: { type: 'string', description: 'Exact peer id of an online federated peer.' },
             prompt: { type: 'string', description: 'The task to send to the remote agent.' },
             idempotencyKey: { type: 'string', description: 'Optional stable key for retry dedup; the same key reuses the previous result instead of re-executing the task.' },
           },
@@ -777,7 +787,9 @@ export function apply(ctx, config = {}) {
             type: 'text',
             text: value?.ok
               ? `${String(value.text ?? 'dispatched')}\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
-              : `dispatch failed: ${value?.code ?? 'unknown'}`,
+              : `dispatch failed: ${value?.code ?? 'unknown'}${value?.startedAtText || value?.endedAtText
+                ? `\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
+                : ''}`,
           }],
         },
         async execute(args, exec) {
@@ -819,11 +831,11 @@ export function apply(ctx, config = {}) {
       // 会话进度主动查询：daemon 层 pull 帧，对端 daemon 直接答，不依赖对端 agent 回话。
       offs.push(scope.tools.register({
         name: 'federation_status',
-        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Use the exact peer id from the "Federated peers" list.',
+        description: 'Query the live session progress of a federated peer (or one specific dispatched task) without waiting for the peer agent to reply. The remote daemon answers directly from its in-flight task table, so this works even if the remote agent is stuck. Use the exact peer id of an online peer.',
         parameters: {
           type: 'object',
           properties: {
-            target: { type: 'string', description: 'Exact peer id from the Federated peers list.' },
+            target: { type: 'string', description: 'Exact peer id of an online federated peer.' },
             callId: { type: 'string', description: 'Optional: only return this task id; omit to list all in-flight tasks on that peer.' },
           },
           required: ['target'],
@@ -937,7 +949,7 @@ export function apply(ctx, config = {}) {
       // 复用外层 isFileSendAllowed 路径白名单 + fileTransfer 的体积上限/文件名安全，失败不回显路径。
       offs.push(scope.tools.register({
         name: 'federation_file',
-        description: 'Send a local file to a federated peer, list received files, or remove a received file. Local send path must be inside the workspace/cwd; received files land in the configured file transfer directory.',
+        description: 'Send a local file to a federated peer, list received files, or remove a received file. Local send path must be inside the workspace/cwd; received files land in the configured file transfer directory. (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
         parameters: {
           type: 'object',
           properties: {
@@ -1101,11 +1113,18 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         try {
           const body = await readBody(req)
+          // A3：@成员 快捷派活等 REST 入口不得绕过 fed- 守卫；调用方带 sessionId 时
+          // fail-closed 拒绝派活会话的二次转派，并透传 via 链供跨节点环检测。
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+          if (/^fed-/i.test(sessionId)) {
+            json(res, 400, { ok: false, code: 'dispatch-loop-guard' }); return
+          }
           const target = typeof body.target === 'string' ? body.target : ''
           const capability = typeof body.capability === 'string' ? body.capability : 'agent'
           const params = body.params
           if (!target) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
-          const result = await invoke(target, capability, params)
+          const via = Array.isArray(body.via) ? body.via : undefined
+          const result = await invoke(target, capability, params, undefined, undefined, via)
           json(res, result.ok ? 200 : 400, result)
         } catch (err) {
           const code = err?.message === 'payload-too-large' ? 'payload-too-large' : 'invalid-params'

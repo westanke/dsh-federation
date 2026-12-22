@@ -8,6 +8,12 @@
  * 由调用方定时器到点按默认动作收敛。高危能力在 full-access / bypass /
  * peer-granted / auto 下按优先级直接放行。
  *
+ * 策略边界（0.0.20 口径统一）：decide() 只裁决**入站能力帧**（对端派来的
+ * invoke capability，以及可选开启的 file-offer 门禁 fileAuthRequired）。
+ * 本机用户主动经 federation_file 工具发起的**出站发送**不属入站能力授权，
+ * 由路径白名单 / 体积上限 / sha256 校验约束，避免把本机主动操作误判为高危拒绝。
+ * 若要把入站 file-offer 也纳入同一门禁，开启 fileAuthRequired=true 即可。
+ *
  * 纯函数模块：无 IO、无全局状态、无副作用，便于 daemon 前置门禁与单测复用。
  */
 

@@ -92,9 +92,11 @@ async function main() {
   const d = cfg.payload
   assert.equal(d.available, true)
   assert.equal(d.writable, false, '无 configEditor 时 writable=false')
-  for (const k of ['peerId', 'name', 'listenPort', 'listenHost', 'allowedPeers', 'transportMode', 'rendezvousBackend']) {
+  for (const k of ['peerId', 'listenPort', 'listenHost', 'allowedPeers', 'transportMode', 'rendezvousBackend']) {
     assert.ok(Object.hasOwn(d.editable, k), `editable 应含 ${k}`)
   }
+  assert.ok(!Object.hasOwn(d.editable, 'name') && !Object.hasOwn(d.fields, 'name'),
+    'B3：显示名默认取 peerId，不再作为可编辑字段')
   assert.equal(d.secrets.authToken, true, 'authToken 应回已设置布尔')
   assert.equal(d.secrets.rendezvousToken, true)
   // issue IL4HCQ：gitToken 纳入可编辑白名单+密钥集合，secrets 回布尔不回明文。
