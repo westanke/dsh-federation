@@ -8,20 +8,23 @@
  *
  * 运行：
  *   node host/rendezvous-server.js --port 44000 --networks '{"team-a":"s3cret"}'
- *   node host/rendezvous-server.js --port 44000            # 开放模式：network 任意、token 非空即可
+ *   （R6：开放模式已禁用，必须显式配置 --networks；默认只监听回环）
  *
  * 端点（NDJSON over HTTP，零依赖，Node 内置 http）：
  *   POST   /federation/rendezvous/announce   {network, token, peerId, name, ticket, capabilities} -> {ok}
- *   GET    /federation/rendezvous/peers?network=&token=&exclude= -> {peers:[{peerId,name,ticket,capabilities,ageMs}]}
+ *   GET    /federation/rendezvous/peers?network=&exclude= -> {peers:[{peerId,name,ticket,capabilities,ageMs}]}
  *   DELETE /federation/rendezvous/announce   {network, token, peerId} -> {ok}
  *   GET    /federation/rendezvous/health -> {ok: true, networks: [...]}
  *
- * 安全：network + token 双层隔离；ticket 是能力凭证（拿到即可 dial），生产环境务必 HTTPS 反代，
- *       不要把 token / ticket 写进公开文本。TTL 过期自动清理，serve 端心跳续约。
+ * 安全（R6/R7）：默认回环绑定、禁止静默开放模式、token 恒定时间比较、优先 Header 认证
+ *       （x-dsh-rendezvous-token / Authorization: Bearer，GET 保留 query 回退兼容）；
+ *       ticket 是能力凭证（拿到即可 dial），生产环境务必 HTTPS 反代，不要把 token / ticket
+ *       写进公开文本。TTL 过期自动清理，serve 端心跳续约。
  */
 import http from 'node:http'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createHash, timingSafeEqual } from 'node:crypto'
 
 const MAX_BODY = 16 * 1024
 /** 容量上限（S3）：防开放模式下递增 network / 随机 peerId 把 rooms 撑到 OOM。 */
@@ -52,6 +55,20 @@ function readJson(req) {
 }
 
 const NONEMPTY = v => typeof v === 'string' && v.trim().length > 0
+/** 恒定时间 token 比较（先 SHA-256 定长摘要，避免长度/前缀时序泄露，R7）。 */
+const safeTokenEqual = (a, b) => {
+  if (!NONEMPTY(a) || !NONEMPTY(b)) return false
+  return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
+}
+
+/** token 来源优先级：Header > Bearer > body/query（生产建议只用 Header）。 */
+function tokenFrom(req, bodyToken, queryToken) {
+  const header = req.headers?.['x-dsh-rendezvous-token']
+  if (NONEMPTY(header)) return String(header).trim()
+  const auth = req.headers?.authorization
+  if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim()
+  return NONEMPTY(bodyToken) ? bodyToken : (NONEMPTY(queryToken) ? queryToken : '')
+}
 
 /**
  * @param {Object} options
@@ -61,18 +78,18 @@ const NONEMPTY = v => typeof v === 'string' && v.trim().length > 0
  * @param {number} options.ttlMs ticket 有效期（ms），超时未续约自动失效
  * @param {(msg:string)=>void} options.logger
  */
-export function createRendezvousServer({ host = '0.0.0.0', port = 44000, networks = {}, ttlMs = 60000, logger = () => {} } = {}) {
+export function createRendezvousServer({ host = '127.0.0.1', port = 44000, networks = {}, ttlMs = 60000, logger = () => {} } = {}) {
   /** network -> Map(peerId -> { name, ticket, capabilities, updatedAt }) */
   const rooms = new Map()
   const allowed = networks && typeof networks === 'object' ? networks : {}
   const openMode = Object.keys(allowed).length === 0
-  if (openMode) logger('rendezvous 开放模式：任意 network、token 非空即可登记（生产请配 --networks）')
+  if (openMode) logger('rendezvous 开放模式已禁用（R6）：必须显式配置 --networks，所有鉴权请求将回 403')
 
-  /** token 校验：配置模式要求精确匹配；开放模式要求非空。 */
+  /** token 校验：必须命中已配置 network 且恒定时间匹配；开放模式一律拒绝。 */
   function authorized(network, token) {
-    if (!NONEMPTY(network) || !NONEMPTY(token)) return false
-    if (openMode) return true
-    return Object.prototype.hasOwnProperty.call(allowed, network) && allowed[network] === token
+    if (openMode || !NONEMPTY(network) || !NONEMPTY(token)) return false
+    return Object.prototype.hasOwnProperty.call(allowed, network)
+      && safeTokenEqual(String(allowed[network]), token)
   }
 
   function room(name) {
@@ -114,11 +131,13 @@ export function createRendezvousServer({ host = '0.0.0.0', port = 44000, network
       return
     }
 
+    const headerToken = tokenFrom(req, undefined, undefined)
+
     if (req.method === 'POST' && path === '/federation/rendezvous/announce') {
       void (async () => {
         try {
           const body = await readJson(req)
-          if (!authorized(body.network, body.token) || !NONEMPTY(body.peerId) || !NONEMPTY(body.ticket)) {
+          if (!authorized(body.network, headerToken || body.token) || !NONEMPTY(body.peerId) || !NONEMPTY(body.ticket)) {
             sendJson(res, 403, { ok: false, code: 'forbidden' }); return
           }
           pruneAll() // 写入前先回收，堵住无界增长（S3）
@@ -145,7 +164,7 @@ export function createRendezvousServer({ host = '0.0.0.0', port = 44000, network
 
     if (req.method === 'GET' && path === '/federation/rendezvous/peers') {
       const network = url.searchParams.get('network') ?? ''
-      const token = url.searchParams.get('token') ?? ''
+      const token = headerToken || (url.searchParams.get('token') ?? '')
       const exclude = url.searchParams.get('exclude') ?? ''
       if (!authorized(network, token)) { sendJson(res, 403, { ok: false, code: 'forbidden' }); return }
       const r = rooms.get(network)
@@ -163,7 +182,7 @@ export function createRendezvousServer({ host = '0.0.0.0', port = 44000, network
       void (async () => {
         try {
           const body = await readJson(req)
-          if (!authorized(body.network, body.token) || !NONEMPTY(body.peerId)) {
+          if (!authorized(body.network, headerToken || body.token) || !NONEMPTY(body.peerId)) {
             sendJson(res, 403, { ok: false, code: 'forbidden' }); return
           }
           const r = rooms.get(body.network)
@@ -218,7 +237,7 @@ if (process.argv[1] && typeof process.argv[1] === 'string'
     catch { console.error('--networks 必须是 JSON，例如 {"team-a":"s3cret"}'); process.exit(1) }
   }
   const server = createRendezvousServer({
-    host: arg('host') ?? '0.0.0.0',
+    host: arg('host') ?? '127.0.0.1',
     port: Number(arg('port') ?? 44000),
     networks,
     ttlMs: Number(arg('ttl') ?? 60000),

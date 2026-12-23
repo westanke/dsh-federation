@@ -19,6 +19,7 @@ import path from 'node:path'
 export const IROH_SERVE_VERSION = '0.1.0'
 export const IROH_DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024
 export const IROH_DOWNLOAD_TIMEOUT_MS = 20000
+const NONEMPTY = v => typeof v === 'string' && v.trim().length > 0
 
 /** 三个镜像源，按本机实测快慢排序（竞速时同速取前者）。 */
 const MIRRORS = Object.freeze([
@@ -86,11 +87,30 @@ function deadline(signals, timeoutMs) {
   return AbortSignal.any([...signals.filter(Boolean), AbortSignal.timeout(timeoutMs)])
 }
 
+/** R8：仅允许同 origin 重定向，防下载被 302 导向第三方域。 */
+async function fetchSameOrigin(fetchImpl, rawUrl, timeoutMs, signals) {
+  const origin = new URL(rawUrl).origin
+  let current = rawUrl
+  for (let hop = 0; hop <= 3; hop++) {
+    const res = await fetchImpl(current, { redirect: 'manual', signal: deadline(signals, timeoutMs) })
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.('location')
+      if (!NONEMPTY(loc)) throw Object.assign(new Error('redirect-no-location'), { code: 'redirect-denied' })
+      const next = new URL(loc, current)
+      if (next.origin !== origin) throw Object.assign(new Error('cross-origin-redirect'), { code: 'redirect-denied' })
+      current = next.toString()
+      continue
+    }
+    return res
+  }
+  throw Object.assign(new Error('too-many-redirects'), { code: 'redirect-denied' })
+}
+
 /** 三源并行取 sha256，交叉验证一致（防单源投毒）。 */
 async function resolveExpectedHash(info, fetchImpl, timeoutMs, signal) {
   const hashes = await Promise.all(info.urls.map(async u => {
     try {
-      const res = await fetchImpl(u.shaUrl, { redirect: 'follow', signal: deadline([signal], timeoutMs) })
+      const res = await fetchSameOrigin(fetchImpl, u.shaUrl, timeoutMs, [signal])
       if (!res.ok) return ''
       return parseSha256(await res.text(), info.asset)
     } catch { return '' }
@@ -103,9 +123,7 @@ async function resolveExpectedHash(info, fetchImpl, timeoutMs, signal) {
 
 /** 三源并行下载，谁先完整且校验通过谁胜出；失败抛错供 Promise.any 判定。 */
 async function raceDownload(u, expected, fetchImpl, timeoutMs, controller, signal) {
-  const res = await fetchImpl(u.url, {
-    redirect: 'follow', signal: deadline([controller.signal, signal], timeoutMs),
-  })
+  const res = await fetchSameOrigin(fetchImpl, u.url, timeoutMs, [controller.signal, signal])
   if (!res.ok) throw Object.assign(new Error('http'), { code: 'download-failed' })
   const len = Number(res.headers?.get?.('content-length'))
   if (Number.isFinite(len) && len > IROH_DOWNLOAD_MAX_BYTES) {

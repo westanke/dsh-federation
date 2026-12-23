@@ -184,12 +184,16 @@ async function testEndToEnd() {
     assert.equal(listed.files[0].path, path.join(dirB, path.basename(src)))
     assert.ok(listed.files[0].receivedAt > 0, '应带 receivedAt')
 
-    // 回归：同名文件重复发送，list 只列一条（manifest 同名去重）。
+    // R9：同名文件重复发送不静默覆盖，第二份落盘为 -2 序号文件，原文件保持不变。
     await call(tracesA.routes, '/federation/file/send', { target: 'B', path: src })
     await sleep(60)
     const listed2 = await call(tracesB.routes, '/federation/file/list')
-    assert.equal(listed2.files.length, 1, '同名重复发送后 list 仍只一条')
-    assert.ok(listed2.files[0].receivedAt >= listed.files[0].receivedAt, '应保留最新一条')
+    assert.equal(listed2.files.length, 2, '同名重复发送应保留两份文件')
+    const ext = path.extname(path.basename(src))
+    const stem = path.basename(src, ext)
+    const second = listed2.files.find(f => f.name === `${stem}-2${ext}`)
+    assert.ok(second, '重复文件应追加 -2 序号')
+    assert.equal(second.sha256, sha(content), '第二份内容校验一致')
 
     const received = await readFile(path.join(dirB, path.basename(src)))
     assert.deepEqual(received, content, '接收端字节应与源文件一致')
@@ -212,6 +216,9 @@ async function testEndToEnd() {
       name: path.basename(src),
     })
     assert.equal(removed.ok, true)
+    assert.equal((await call(tracesB.routes, '/federation/file/list')).files.length, 1, '删除原文件后仅剩 -2 副本')
+    const removed2 = await call(tracesB.routes, '/federation/file/remove', { name: `${stem}-2${ext}` })
+    assert.equal(removed2.ok, true)
     assert.equal((await call(tracesB.routes, '/federation/file/list')).files.length, 0)
     const dl404 = mockRes()
     await dlHandler(mockReq(`/federation/file/download?name=${encodeURIComponent(path.basename(src))}`), dl404)

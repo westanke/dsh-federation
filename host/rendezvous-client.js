@@ -24,7 +24,8 @@ export class RendezvousClient {
     if (!this.fetchImpl) throw new Error('rendezvous 需要 fetch（Node 18+ 或浏览器环境）')
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      // R7：token 走 Header，不进 URL query / 请求体日志。
+      headers: { 'Content-Type': 'application/json', 'x-dsh-rendezvous-token': this.token, ...(init?.headers ?? {}) },
     })
     const body = await res.json().catch(() => ({}))
     if (!res.ok || body.ok === false) throw new Error(`rendezvous ${path} 失败: ${body.code ?? res.status}`)
@@ -36,7 +37,7 @@ export class RendezvousClient {
     if (!this.configured) return false
     await this.request('/federation/rendezvous/announce', {
       method: 'POST',
-      body: JSON.stringify({ network: this.network, token: this.token, peerId, name, ticket, capabilities }),
+      body: JSON.stringify({ network: this.network, peerId, name, ticket, capabilities }),
     })
     return true
   }
@@ -47,7 +48,7 @@ export class RendezvousClient {
     try {
       await this.request('/federation/rendezvous/announce', {
         method: 'DELETE',
-        body: JSON.stringify({ network: this.network, token: this.token, peerId }),
+        body: JSON.stringify({ network: this.network, peerId }),
       })
     } catch (err) {
       this.logger(`rendezvous withdraw 失败: ${err.message}`)
@@ -57,7 +58,7 @@ export class RendezvousClient {
 
   /** 单次查询：返回该 network 下除 exclude 外的 peer（含 ticket）。 */
   async listPeers(exclude = '') {
-    const qs = new URLSearchParams({ network: this.network, token: this.token, exclude })
+    const qs = new URLSearchParams({ network: this.network, exclude })
     const body = await this.request(`/federation/rendezvous/peers?${qs.toString()}`)
     return Array.isArray(body.peers) ? body.peers : []
   }

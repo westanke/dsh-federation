@@ -26,7 +26,7 @@ export class InvokeStore {
     this.maxLines = Number(maxLines) || 1000
     this.logger = logger ?? (() => {})
     if (this.dir) {
-      try { mkdirSync(this.dir, { recursive: true }) }
+      try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }) }
       catch (err) { this.logger(`[invoke-store] 建目录失败: ${err.message}`); this.dir = '' }
     }
   }
@@ -51,7 +51,8 @@ export class InvokeStore {
         prompt: clip(record?.prompt, MAX_PROMPT),
         text: clip(record?.text, MAX_TEXT),
       })}\n`
-      appendFileSync(this.file, line, 'utf8')
+      // R9：prompt/text 可能含敏感内容，收紧文件权限（敏感部署设 invokeStoreDir='none' 禁用落盘）。
+      appendFileSync(this.file, line, { encoding: 'utf8', mode: 0o600 })
       this.trim()
       return true
     } catch (err) {

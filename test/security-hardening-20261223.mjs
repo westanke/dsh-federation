@@ -154,8 +154,8 @@ try {
   // ── M1：direct 非回环缺 authToken 拒启 + token 恒定时间比较 + 握手超时 ──
   {
     const index = src('index.js')
-    assert.match(index, /directNeedsToken = mode === 'direct' && listenHost !== '127\.0\.0\.1' && !authToken/,
-      'direct 非回环监听缺 authToken 时 daemon 不就绪')
+    assert.match(index, /needsAuthToken = authRequired && !authToken/,
+      '非回环 direct 与 iroh/mesh 缺 authToken 时 daemon 均不就绪（R4）')
     const lt = src('host/local-transport.js')
     assert.match(lt, /timingSafeEqual/, 'token 比较使用恒定时间算法')
     assert.match(lt, /HANDSHAKE_TIMEOUT_MS = 8000/, '未绑定连接设置握手超时')
@@ -310,6 +310,101 @@ try {
     assert.ok(events.some(e => e.event === 'cipher-reject'), '明文帧写 cipher-reject 审计')
   }
   console.log('PASS M10 密文帧抗重放')
+
+  // ── R1–R11：win10 复审残留全量修复 ──
+  {
+    // R1：waitForLocalPort 异常路径真实脱敏（非仅测 redactTicket 函数本身）
+    const { IrohTunnel } = await import('../host/iroh-tunnel.js')
+    const tunnel = new IrohTunnel({ role: 'dial', listenPort: 1, timeoutMs: 50 })
+    tunnel.output = 'dial failed TICKET=SECRET-TICKET-ABCDEF --ticket SECRET-TICKET-ABCDEF'
+    tunnel.child = undefined
+    await assert.rejects(() => tunnel.waitForLocalPort(), err =>
+      !String(err.message).includes('SECRET-TICKET-ABCDEF') && err.message.includes('<redacted>'),
+    'waitForLocalPort 异常文本必须经 redactTicket 脱敏')
+
+    // R2：profile-write 禁单包含通用代码执行，read-only 仍为其超集
+    const pw = deniedToolsFor('profile-write')
+    const ro = deniedToolsFor('read-only')
+    for (const tool of ['run_code', 'cua_run_code', 'codebuddy_ask']) {
+      assert.ok(pw.includes(tool), `profile-write 必须禁用 ${tool}`)
+      assert.ok(ro.includes(tool), `read-only 必须禁用 ${tool}`)
+    }
+
+    // R3：via 上限对齐 64，REST 入口前置本机 peerId
+    const idx = src('index.js')
+    assert.ok(!idx.includes('slice(0, 16)'), 'index.js 不应再截断 via 到 16 跳')
+    assert.match(idx, /\[peerId, \.\.\.viaFromRest\.filter\(v => v !== peerId\)\]\.slice\(0, 64\)/,
+      'REST 入口必须以本机 peerId 为链首')
+
+    // R4：已绑定 socket 的后续 hello 仍校验 token
+    const events = []
+    const t = new LocalTcpTransport({
+      peerId: 'S4', authToken: 'right-token', listenHost: '127.0.0.1', listenPort: 0,
+      audit: { record: (event, detail) => events.push({ event, ...detail }) },
+    })
+    await t.start(() => {})
+    await new Promise(resolve => {
+      const sock = net.connect(t.boundPort, '127.0.0.1', () => {
+        sock.write(JSON.stringify({ v: 1, t: 'hello', from: 'GOOD', token: 'right-token' }) + '\n')
+        setTimeout(() => sock.write(JSON.stringify({ v: 1, t: 'hello', from: 'GOOD', token: 'wrong-token' }) + '\n'), 40)
+      })
+      sock.on('close', resolve)
+      sock.on('error', resolve)
+    })
+    await t.close()
+    assert.ok(events.some(e => e.event === 'hello-bad-token' && e.reason === 'rehello-token-mismatch'),
+      '绑定后错 token 的 hello 必须拒绝并写审计')
+
+    // R5：CI 凭据不写入 .git/config
+    const ci = src('.github/workflows/mirror-sync.yml')
+    assert.ok(!ci.includes('git remote set-url --push origin "https://x-access-token:'), 'CI 不得把 PAT 写入 .git/config')
+    assert.match(ci, /http\.extraheader=Authorization: basic/, 'CI 应通过一次性 HTTP header 传凭据')
+
+    // R6/R7：会合服务默认回环、禁开放模式、Header 认证 + 恒定时间比较
+    const rvSrc = src('host/rendezvous-server.js')
+    assert.match(rvSrc, /host = '127\.0\.0\.1'/, '会合服务默认绑定回环')
+    assert.match(rvSrc, /timingSafeEqual/, '会合 token 使用恒定时间比较')
+    const { createRendezvousServer } = await import('../host/rendezvous-server.js')
+    const { pickFreePort } = await import('../host/iroh-tunnel.js')
+    const rvPort = await pickFreePort()
+    const rv = createRendezvousServer({ port: rvPort, networks: { 'r-net': 'r-secret' } })
+    await rv.start()
+    const hit = async (pathAndQuery, headers, method = 'GET', body) => {
+      const res = await fetch(`http://127.0.0.1:${rvPort}${pathAndQuery}`, {
+        method, headers: { 'Content-Type': 'application/json', ...(headers ?? {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: res.status, body: await res.json().catch(() => ({})) }
+    }
+    try {
+      const okAnn = await hit('/federation/rendezvous/announce', { 'x-dsh-rendezvous-token': 'r-secret' },
+        'POST', { network: 'r-net', peerId: 'P1', ticket: 'TICKET-1' })
+      assert.equal(okAnn.status, 200, 'Header token 应可通过 announce')
+      const okList = await hit('/federation/rendezvous/peers?network=r-net', { 'x-dsh-rendezvous-token': 'r-secret' })
+      assert.equal(okList.body.peers.length, 1, 'Header token 应可查询 peers')
+      const noTok = await hit('/federation/rendezvous/peers?network=r-net')
+      assert.equal(noTok.status, 403, '无 token 应 403')
+      const badTok = await hit('/federation/rendezvous/peers?network=r-net', { 'x-dsh-rendezvous-token': 'bad' })
+      assert.equal(badTok.status, 403, '错 token 应 403')
+    } finally { await rv.close() }
+    const openPort = await pickFreePort()
+    const open = createRendezvousServer({ port: openPort, networks: {} })
+    await open.start()
+    try {
+      const res = await fetch(`http://127.0.0.1:${openPort}/federation/rendezvous/peers?network=any&token=any`)
+      assert.equal(res.status, 403, 'R6 静默开放模式已禁用')
+    } finally { await open.close() }
+
+    // R8/R9/R10/R11：下载路径回显、落盘权限、审计脱敏、客户端引用转义
+    assert.ok(!idx.includes('json(res, result.ok ? 200 : 502, result)'), 'R8 REST 下载不得回显绝对路径')
+    assert.match(src('host/file-transfer.js'), /flag: 'wx'/, 'R9 同名文件不得静默覆盖')
+    assert.match(src('host/invoke-store.js'), /mode: 0o600/, 'R9 落盘文件权限收紧')
+    assert.ok(!src('host/daemon.js').includes("reason: 'handler-error', error: err?.message"), 'R10 审计不得记原始异常文本')
+    assert.match(src('host/local-transport.js'), /<redacted>/, 'R10 FED_DEBUG 输出须脱敏')
+    assert.match(src('host/iroh-tunnel.js'), /IROH_SERVE_SHA256/, 'R10 支持显式二进制 sha256 校验')
+    assert.match(src('client.js'), /const safeRef =/, 'R11 客户端引用标签须做白名单转义')
+  }
+  console.log('PASS R1–R11 win10 复审残留修复')
 } finally {
   rmSync(TMP, { recursive: true, force: true })
 }

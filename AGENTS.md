@@ -217,6 +217,9 @@ test/*.mjs               ← e2e（17 套）
 - `read-only 禁单要含 profile-write 与通用代码执行` — 黑名单式授权极易漏 `run_code`/`cua_run_code`/`codebuddy_ask`；`FED_READ_ONLY_DENIED` 必须 ⊇ `FED_PROFILE_WRITE_DENIED` ⊇ `FED_DENIED_TOOLS`。非回环 direct 监听缺 authToken 不启动 daemon，但管理面 `/federation/diagnostics` 仍须可达并报 error（回归 `test/hardening.mjs` 的 diagnostics 用例）。
 - `FED2 密文帧与每连接抗重放窗口` — 测试版不向前兼容：主密钥 `scryptSync`、每帧随机 salt + `hkdfSync` + AES-GCM（`FED2.`），明文与 `FED1.` 一律拒绝；抗重放窗口按**每连接**建，否则 `helloCache` 在新连接重放 hello 会被误判。回归 `test/audit-fixes.mjs` + `test/encryption.mjs` + `test/security-hardening-20261223.mjs`。
 - `full 授权同样 fail-closed 与 tools.guard 兜底` — 内核 ToolsService 有 `restrict` 与 `guard` 两种硬守卫，`installFedExecutionGuards` 依次尝试，两者皆无则含 `full` 在内全部 fail-closed；测试替身必须补真实 `agent.ctx.tools`，否则误红。回归 `test/reliability-fixes.mjs` #6 + `test/security-hardening-20261223.mjs`。
+- `脱敏回归要测异常路径而非只测函数` — R1 曾只测 `redactTicket()` 本身，漏掉 `host/iroh-tunnel.js` 的 `waitForLocalPort` 第 160 行异常路径形成假绿；修复后必须直接触发该路径断言异常文本不含 ticket。回归 `test/security-hardening-20261223.mjs` R1。
+- `跨主机都要 authToken 且心跳重校验` — 非回环 direct 与 iroh/mesh 均须配 `authToken`；`LocalTcpTransport.resolveFrom` 对已绑定 socket 的后续 hello 仍要恒定时间校验，防止持有 ticket 者自报白名单 peerId；会合服务默认回环、禁静默开放模式、token 走 Header。回归 `test/security-hardening-20261223.mjs` R4/R6/R7。
+- `测试不固化宿主二进制路径` — 5 套 iroh 测试改用 `resolveIrohBinary()` 动态探测（显式路径校验失败降级自动探测，不崩溃），下载用例按 `process.platform` 选资产；`IROH_SERVE_BIN` 指向失效路径时全量回归仍可通过。回归 `test/iroh-download.mjs` + `test/iroh.mjs` / `mesh` / `reconnect` / `rendezvous` / `iroh-fullmesh`。
 
 ---
 

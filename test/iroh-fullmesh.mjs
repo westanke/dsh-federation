@@ -9,8 +9,9 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { apply } from '../index.js'
+import { resolveIrohBinary } from '../host/iroh-tunnel.js'
 
-const BIN = '/media/wangke/OFFICE/workspace/dsh-remote-bridge/iroh-serve/target/release/iroh-serve'
+const BIN = resolveIrohBinary()
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 function mockReq(url) {
   const req = new EventEmitter()
@@ -52,7 +53,7 @@ async function main() {
   const routes = new Map()
   const disposers = []
   apply(mockCtx(routes, disposers), {
-    peerId: 'A', listenPort: 43010, transportMode: 'iroh',
+    peerId: 'A', listenPort: 43010, transportMode: 'iroh', authToken: 'test-auth-token',
     // 会合发现打开 → iroh 应走全互联（mesh）分支
     rendezvousBackend: 'http',
     rendezvousUrl: 'http://127.0.0.1:59999',

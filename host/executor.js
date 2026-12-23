@@ -103,6 +103,8 @@ export const FED_SUPPRESSED_SECTIONS = [
 export const FED_PROFILE_WRITE_DENIED = [
   'plugin_manager', 'install_bundle', 'remove_bundle', 'set_version_exemption',
   'adb_app', 'adb_sh', 'adb_action', 'open_remote_access', 'open_tunnel_config',
+  // R2：通用代码执行可绕过上述禁单（装包/改全局配置/停宿主进程），必须同级禁止。
+  'run_code', 'cua_run_code', 'codebuddy_ask',
 ]
 /**
  * read-only 副作用授权下额外禁用的写类工具。

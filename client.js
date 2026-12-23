@@ -1061,9 +1061,12 @@ window.__ModuleLoader__.load({
         const t = pick(readLocaleId(locale))
         const peer = cache.peers.find(p => p.id === ref)
         const env = peer ? envText(peer.env) : ''
+      // R11：客户端纵深防御——白名单过滤后再插值，防止引号/尖括号注入结构化引用文本。
+      const safeRef = String(ref ?? '').replace(/[^\w.-]/g, '').slice(0, 128)
+      const safeName = String(peer?.name ?? '').replace(/[^\w.\- 一-龥]/g, '').trim().slice(0, 64)
       const lines = [
-        `<federation-peer id="${ref}"${peer?.name && peer.name !== ref ? ` name="${peer.name}"` : ''}>`,
-        `Online federated DSH peer (id="${ref}").`,
+        `<federation-peer id="${safeRef}"${safeName && safeName !== safeRef ? ` name="${safeName}"` : ''}>`,
+        `Online federated DSH peer (id="${safeRef}").`,
         env ? `Self-reported environment: ${env}.` : '',
         `</federation-peer>`,
       ]

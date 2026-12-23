@@ -12,7 +12,7 @@ import {
 } from '../host/iroh-download.js'
 import { resolveIrohBinary } from '../host/iroh-tunnel.js'
 
-const ASSET = 'iroh-serve-0.1.0-linux-amd64'
+const ASSET = assetForPlatform(process.platform, process.arch)?.asset || 'iroh-serve-0.1.0-linux-amd64'
 const HASH = createHash('sha256').update('fake-binary-content').digest('hex')
 const HOSTS = ['atomgit.com', 'gitee.com', 'github.com']
 
@@ -125,16 +125,26 @@ async function main() {
   // 8) resolveIrohBinary 自动探测下载目录（不覆盖用户已有文件）
   const bin = binaryPathForPlatform(defaultDownloadDir(), 'linux', 'x64')
   const had = existsSync(bin)
+  const savedBinEnv = process.env.IROH_SERVE_BIN
+  delete process.env.IROH_SERVE_BIN
   if (!had) {
     try {
       await mkdir(path.dirname(bin), { recursive: true })
       await writeFile(bin, 'fake')
       assert.equal(resolveIrohBinary(''), bin, '应探测到已下载的二进制')
-      assert.equal(resolveIrohBinary('/explicit/path'), '/explicit/path', '显式配置优先')
+      assert.equal(resolveIrohBinary(bin), path.resolve(bin), '显式配置优先并规范化路径')
+      assert.equal(resolveIrohBinary('/definitely/not/existing/iroh-serve'), bin, '显式不存在路径应降级自动探测')
+      assert.equal(resolveIrohBinary('bad\npath'), bin, '含控制字符路径应降级自动探测')
     } finally {
       await unlink(bin).catch(() => {})
     }
   }
+  if (savedBinEnv !== undefined) process.env.IROH_SERVE_BIN = savedBinEnv
+
+  // 9) R8：跨源重定向应被拒
+  const evilFetch = async () => ({ ok: true, status: 302, headers: { get: k => k === 'location' ? 'https://evil.example/x' : null } })
+  const evil = await downloadIrohBinary({ platform: 'linux', arch: 'x64', dir, fetchImpl: evilFetch })
+  assert.equal(evil.ok, false, '跨源重定向应被拒')
 
   console.log('iroh-download OK：平台映射 / sha256 交叉校验 / 三源竞速 / 安全落盘 / 自动探测')
 }

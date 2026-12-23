@@ -201,3 +201,7 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 ### 测试版去兼容全量加固（2026-12-23 追加）
 
 用户明确「现在是测试版本，能改则改。功能完整就好，不用向前兼容」，移除上一轮全部兼容保留项：①`fileAuthRequired` 默认 `true`（`index.js` / `daemon.js` 均改 `!== false`，显式 `false` 关闭）；②`invoke-results-query` 先按 `settledOwnerByCallId` 过滤 `owner === from` 再取最近 limit 条，第三方无法枚举他人结算索引，任务板 `federation_tasks {includeRemote:true}` 仍可读自己派给对端的结算；③上述 `FED2` 密钥派生与抗重放窗口；④上述 `full` 授权 fail-closed 与 `tools.guard` 兜底。回归 `test/security-hardening-20261223.mjs` + `test/file-transfer.mjs` + `npm run check` 全绿（50 套 e2e + pack）；issue 本地留档 `调查报告/issue-本地留档-20261223-compat-off.md`。
+
+### 0.0.29 复审残留 R1–R12 全量修复（2026-12-23 追加）
+
+按 win10 独立复审报告（工作区 `调查报告-dsh-federation-0.0.29安全复审-20261223.md`）修复 12 条待办：R1 `waitForLocalPort` 异常路径套 `redactTicket` 并补真实异常路径断言（消除只测函数本身的假绿）；R2 `FED_PROFILE_WRITE_DENIED` 纳入 `run_code`/`cua_run_code`/`codebuddy_ask`；R3 工具层 via 上限对齐 daemon `MAX_VIA_HOPS=64`，REST `/federation/invoke` 前置本机 peerId、校验 `x-dsh-session-id`；R4 非回环 direct 与 iroh/mesh 均强制 `authToken`，且已绑定 socket 的后续 hello 仍恒定时间校验 token；R5 CI `MIRROR_PAT` 改一次性 `git -c http.extraheader` 传凭据，不写 `.git/config`；R6/R7 会合服务默认回环绑定、禁静默开放模式、token 改 `timingSafeEqual` 与 Header 认证；R8 下载器只允许同 origin 重定向、REST 下载只回资产名与校验值；R9 同名文件改 `-2` 序号 + `wx` 不覆盖，结果/历史落盘目录 `0o700`、文件 `0o600`；R10 审计只记脱敏类别、`FED_DEBUG` 脱敏、显式 iroh 二进制校验与可选 `IROH_SERVE_SHA256`（失败降级自动探测）；R11 `client.js` 引用标签白名单转义；R12 5 套测试改 `resolveIrohBinary()` 动态探测 + 平台资产分支。`npm run check` 全绿（50 套 e2e + pack，99 处 PASS）；issue 本地留档 `调查报告/issue-本地留档-20261223-r1-r12.md`。

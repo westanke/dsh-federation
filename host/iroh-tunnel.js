@@ -9,7 +9,9 @@
  */
 import { spawn } from 'node:child_process'
 import net from 'node:net'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
 import { irohServeArgs } from './transport.js'
 import { binaryPathForPlatform, defaultDownloadDir } from './iroh-download.js'
 
@@ -26,10 +28,25 @@ export const redactTicket = text => String(text)
   .replace(/(TICKET=|\s--ticket\s+)([^\s"']+)/gi, '$1<redacted>')
 
 /** 二进制解析：显式 config > IROH_SERVE_BIN > 面板下载的二进制 > PATH 上的 iroh-serve。 */
-export function resolveIrohBinary(configured) {
-  if (typeof configured === 'string' && configured.trim()) return configured.trim()
-  const env = process.env.IROH_SERVE_BIN?.trim()
-  if (env) return env
+export function resolveIrohBinary(configured, logger = () => {}) {
+  const explicit = (typeof configured === 'string' && configured.trim())
+    || process.env.IROH_SERVE_BIN?.trim() || ''
+  if (explicit && !/[\x00-\x1f\x7f]/.test(explicit)) {
+    // R10：显式二进制做存在性/体积/可选 sha256 校验；不通过则降级自动探测，不崩溃（§1.3）。
+    try {
+      const resolved = path.resolve(explicit)
+      const st = statSync(resolved)
+      if (st.isFile() && st.size > 0 && st.size <= 64 * 1024 * 1024) {
+        const expected = process.env.IROH_SERVE_SHA256?.trim().toLowerCase()
+        if (expected && /^[0-9a-f]{64}$/.test(expected)) {
+          const actual = createHash('sha256').update(readFileSync(resolved)).digest('hex')
+          if (actual !== expected) logger('iroh-serve 二进制 sha256 不匹配，拒绝使用')
+          else return resolved
+        } else return resolved
+      }
+    } catch { /* 显式路径不存在或不可读：降级自动探测 */ }
+    logger('显式 iroh-serve 路径校验失败，回落到自动探测')
+  }
   const downloaded = binaryPathForPlatform(defaultDownloadDir(), process.platform, process.arch)
   if (downloaded && existsSync(downloaded)) return downloaded
   return 'iroh-serve'
@@ -157,7 +174,7 @@ export class IrohTunnel {
             // L6：子进程提前退出时先销毁刚建的 primer，再抛错，避免连接泄漏。
             this.primer?.destroy()
             this.primer = undefined
-            throw new Error(`iroh dial 提前退出：${this.output.slice(-300)}`)
+            throw new Error(`iroh dial 提前退出：${redactTicket(this.output.slice(-300))}`)
           }
           await new Promise(resolve => setTimeout(resolve, 100))
         }

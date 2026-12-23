@@ -263,9 +263,10 @@ export function apply(ctx, config = {}) {
   // 全互联要 listenPort + 会合服务（每个节点都 serve 并从会合发现其他节点）。
   const dialCanDiscover = irohRole === 'dial' && discovery.configured
   const meshReady = !!listenPort && discovery.configured
-  // M1：direct 非回环监听必须配 authToken，否则不启动 daemon（面板可见原因）。
-  const directNeedsToken = mode === 'direct' && listenHost !== '127.0.0.1' && !authToken
-  const ready = !directNeedsToken && (mode === 'direct' ? !!listenPort
+  // M1/R4：非回环 direct 与 iroh/mesh 跨主机模式都必须配 authToken，否则不启动 daemon。
+  const authRequired = mode !== 'direct' || listenHost !== '127.0.0.1'
+  const needsAuthToken = authRequired && !authToken
+  const ready = !needsAuthToken && (mode === 'direct' ? !!listenPort
     : fullMesh ? meshReady
       : (irohRole === 'dial' ? (!!irohTicket || dialCanDiscover) : !!listenPort))
 
@@ -473,7 +474,10 @@ export function apply(ctx, config = {}) {
         }
         try {
           const result = await downloadIrohBinary({ platform, arch })
-          json(res, result.ok ? 200 : 502, result)
+          // R8：只回资产名与校验信息，不回显宿主绝对路径。
+          json(res, result.ok ? 200 : 502, result.ok
+            ? { ok: true, asset: result.asset, sha256: result.sha256, size: result.size, source: result.source }
+            : result)
         } catch {
           json(res, 200, { ok: false, code: 'runtime-error' })
         }
@@ -542,16 +546,16 @@ export function apply(ctx, config = {}) {
 
   if (!peerId || !ready) {
     ctx.logger?.warn?.('[federation] peerId 未配置，协同 daemon 未启用（listenPort 留空已默认 43010）')
-    // 管理面诊断仍须可达：让用户/面板看到「非回环缺 authToken 已拒启」的可执行修复建议。
+    // 管理面诊断仍须可达：让用户/面板看到「跨主机缺 authToken 已拒启」的可执行修复建议。
     const offDiagEarly = ctx.webServer.register({
       kind: 'exact', path: '/federation/diagnostics',
       handler: (_req, res) => {
         const checks = [
           ...(peerId ? [] : [{ name: 'peerId', level: 'error', message: '未配置 peerId，daemon 不会启用', fix: '配置 peerId' }]),
-          ...(directNeedsToken ? [{
+          ...(needsAuthToken ? [{
             name: 'authToken', level: 'error',
-            message: '非回环监听未设 authToken，daemon 已拒绝启动',
-            fix: '配置 authToken 或改回 listenHost=127.0.0.1',
+            message: '跨主机模式未设 authToken，daemon 已拒绝启动',
+            fix: '配置 authToken（非回环 direct / iroh / mesh 均要求身份绑定）',
           }] : []),
           { name: 'daemon', level: 'error', message: 'daemon 未启用', fix: '检查 peerId/listenHost/authToken 后重载插件' },
         ]
@@ -821,7 +825,7 @@ export function apply(ctx, config = {}) {
   const updateResultIndex = row => {
     if (!RESULT_FILE_RE.test(row?.callId || '')) return
     try {
-      mkdirSync(resultDir, { recursive: true })
+      mkdirSync(resultDir, { recursive: true, mode: 0o700 })
       const next = readResultIndex().filter(r => r?.callId !== row.callId)
       next.unshift({
         callId: row.callId, target: row.target || '', status: row.status || '',
@@ -830,7 +834,7 @@ export function apply(ctx, config = {}) {
         resultPath: path.join(resultDir, `${row.callId}.json`),
       })
       if (next.length > ASYNC_RESULT_MAX) next.length = ASYNC_RESULT_MAX
-      writeFileSync(resultIndexPath(), JSON.stringify(next, null, 2), 'utf8')
+      writeFileSync(resultIndexPath(), JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
     } catch { /* 索引失败不影响主流程 */ }
   }
   const loadResultByCallId = callId => {
@@ -848,8 +852,10 @@ export function apply(ctx, config = {}) {
     while (asyncResults.size > ASYNC_RESULT_MAX) asyncResults.delete(asyncResults.keys().next().value)
     if (RESULT_FILE_RE.test(callId)) {
       try {
-        mkdirSync(resultDir, { recursive: true })
-        writeFileSync(path.join(resultDir, `${callId}.json`), JSON.stringify(row, null, 2), 'utf8')
+        mkdirSync(resultDir, { recursive: true, mode: 0o700 })
+        // R9：prompt/结果可能含敏感内容，收紧文件权限（敏感部署另可设 resultStoreDir='none'）。
+        writeFileSync(path.join(resultDir, `${callId}.json`), JSON.stringify(row, null, 2),
+          { encoding: 'utf8', mode: 0o600 })
         updateResultIndex(row)
       } catch { /* 落盘失败不影响主流程，内存表仍可取 */ }
     }
@@ -1016,8 +1022,9 @@ export function apply(ctx, config = {}) {
     const callId = callIdOverride || `web-${randomUUID()}`
     // 跨节点环检测链（0.0.19）：默认把本机记为发起节点；工具层可传 agent.federationVia
     // 续接已有链。目标 daemon 发现链中含自己即拒绝，堵住任意入口的二次转派回环。
+    // R3：与 daemon MAX_VIA_HOPS=64 对齐，避免工具层提前截断丢链首 origin。
     const via = Array.isArray(viaOverride) && viaOverride.length
-      ? viaOverride.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 16)
+      ? viaOverride.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 64)
       : (peerId ? [peerId] : [])
     const startedAt = Date.now()
     const chunks = []
@@ -2027,17 +2034,25 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         try {
           const body = await readBody(req)
-          // A3：@成员 快捷派活等 REST 入口不得绕过 fed- 守卫；调用方带 sessionId 时
-          // fail-closed 拒绝派活会话的二次转派，并透传 via 链供跨节点环检测。
+          // A3/R3：@成员 快捷派活等 REST 入口不得绕过 fed- 守卫；调用方带 sessionId 时
+          // fail-closed 拒绝派活会话的二次转派；via 链不得抹掉本机 origin。
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
-          if (/^fed-/i.test(sessionId)) {
+          const headerSession = typeof req.headers?.['x-dsh-session-id'] === 'string'
+            ? req.headers['x-dsh-session-id'].trim() : ''
+          if (/^fed-/i.test(sessionId) || /^fed-/i.test(headerSession)) {
             json(res, 400, { ok: false, code: 'dispatch-loop-guard' }); return
           }
           const target = typeof body.target === 'string' ? body.target : ''
           const capability = typeof body.capability === 'string' ? body.capability : 'agent'
           const params = body.params
           if (!target) { json(res, 400, { ok: false, code: 'invalid-params' }); return }
-          const via = Array.isArray(body.via) ? body.via : undefined
+          const viaFromRest = Array.isArray(body.via)
+            ? body.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 64)
+            : undefined
+          // 始终以本机 peerId 为链首，防止 REST 调用方重置 via 绕过跨节点环检测。
+          const via = viaFromRest && viaFromRest.length && peerId
+            ? [peerId, ...viaFromRest.filter(v => v !== peerId)].slice(0, 64)
+            : viaFromRest
           const result = await invoke(target, capability, params, undefined, undefined, via)
           json(res, result.ok ? 200 : 400, result)
         } catch (err) {
@@ -2222,17 +2237,15 @@ export function apply(ctx, config = {}) {
           peerId ? `peerId=${peerId}` : '未配置 peerId，daemon 不会启用', '配置 peerId')
         add('listenPort', listenPort ? 'ok' : 'error',
           listenPort ? `listenPort=${listenPort}` : '未配置监听端口', '配置 listenPort（非 0）')
-        add('allowedPeers', 'ok',
+        add('allowedPeers', allowedPeers.length ? 'ok' : 'warn',
           allowedPeers.length
             ? `白名单 ${allowedPeers.length} 个 peer（其余拒绝）`
-            : `接收所有 peer${blockedPeers.length ? `，黑名单 ${blockedPeers.length} 个` : ''}`)
+            : `接收所有自报 peerId${blockedPeers.length ? `，黑名单 ${blockedPeers.length} 个` : ''}（建议显式白名单）`)
         add('transport', 'ok', `transportMode=${mode}${fullMesh ? ':mesh(全互联)' : (mode === 'iroh' ? `:${irohRole}` : '')}`)
-        if (mode === 'direct' && listenHost !== '127.0.0.1') {
+        if (authRequired) {
           add('authToken', authToken ? 'ok' : 'error',
-            authToken ? '非回环监听已设 authToken' : '非回环监听未设 authToken，任何人都可连入',
-            '配置 authToken 或改回 listenHost=127.0.0.1')
-        } else if ((mode === 'iroh' || mode === 'mesh') && !authToken) {
-          add('authToken', 'warn', 'iroh/mesh 模式未设 authToken（隧道自带加密，但联邦层无身份绑定）')
+            authToken ? '跨主机模式已设 authToken' : '跨主机模式未设 authToken，daemon 已拒绝启动',
+            '配置 authToken（非回环 direct / iroh / mesh 均要求身份绑定）')
         } else {
           add('authToken', 'ok', authToken ? '已配置 authToken' : '回环监听，无需 authToken')
         }

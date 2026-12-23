@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.30 安全复审残留修复（2026-12-23，未发布）
+
+- **按 win10 0.0.29 安全复审报告全量修复 R1–R12**（issue 本地留档 `调查报告/issue-本地留档-20261223-r1-r12.md`，完整报告见工作区 `调查报告-dsh-federation-0.0.29安全复审-20261223.md`）：**R1** `host/iroh-tunnel.js:160` `waitForLocalPort` 异常路径套 `redactTicket` 并补真实异常路径回归；**R2** `FED_PROFILE_WRITE_DENIED` 纳入 `run_code`/`cua_run_code`/`codebuddy_ask`；**R3** 工具层 via 上限 16→64，REST `/federation/invoke` 前置本机 peerId 并校验 `x-dsh-session-id`；**R4** iroh/mesh 强制 `authToken`、已绑定 socket 的后续 hello 仍校验 token；**R5** CI `MIRROR_PAT` 改一次性 `http.extraheader` 传凭据，不写 `.git/config`；**R6/R7** 会合服务默认回环绑定、禁静默开放模式、token 恒定时间比较与 Header 认证；**R8** 下载器仅允许同 origin 重定向、REST 下载不回绝对路径；**R9** 同名文件不静默覆盖（`-2` 序号 + `wx`）、结果/历史落盘权限收紧 `0o600`；**R10** 审计只记脱敏错误类别、`FED_DEBUG` 脱敏、显式 iroh 二进制校验与 sha256 可选校验（失败降级自动探测）；**R11** `client.js` 引用标签白名单转义；**R12** 5 套测试改 `resolveIrohBinary()` 动态探测 + 平台资产分支，模拟无 `IROH_SERVE_BIN` 全量通过。`npm run check` 全绿（50 套 e2e + pack，99 处 PASS）。仅本地修改，未发版、未推送；双端须同步升级。
+
 ## 0.0.29 (2026-12-23)
 
 - **按用户「现在是测试版本，能改则改。功能完整就好，不用向前兼容」移除上一轮全部兼容保留项**（issue 本地留档 `调查报告/issue-本地留档-20261223-compat-off.md`）：①**M3 密钥派生**：`host/crypto.js` 改 `scryptSync` 主密钥 + 每帧随机 16B salt / `hkdfSync` 帧密钥，线格式升 `FED2.<salt>.<iv>.<tag>.<ct>`，明文与旧 `FED1.` 一律拒绝；②**M10 抗重放**：`LocalTcpTransport` 每连接 4096 条有界密文帧窗口，重复帧写审计 `cipher-replay`；③**M4 入站文件门禁**：`fileAuthRequired` 默认 `true`（显式 `false` 关闭），入站 `file-offer` 必须过高危权限门禁；④**M9 full 授权 fail-closed**：`installFedExecutionGuards` 依次尝试 `tools.restrict` 与 `tools.guard` 执行期硬拒绝，两者皆无则含 `full` 在内全部收敛 `capability-forbidden`，保证内核缺少 `restrict` 时仍能派活；⑤**结算索引归属**：`invoke-results-query` 按 `settledOwnerByCallId` 过滤 `owner === from`，任务板仍可读自己派给对端的结算。同步四份双语文档、`cordis.patch.yml` 与 20 个测试替身（补真实内核 `agent.ctx.tools`）；`npm run check` 全绿（50 套 e2e + pack，97 处 PASS）。随 0.0.29 发布并推送 Gitee/AtomGit；`FED2.` 不向前兼容，双端须同步升级。

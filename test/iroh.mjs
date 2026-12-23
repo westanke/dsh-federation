@@ -5,15 +5,11 @@
 import { existsSync } from 'node:fs'
 import { FederationDaemon } from '../host/daemon.js'
 import { IrohTransport } from '../host/iroh-transport.js'
-import { pickFreePort } from '../host/iroh-tunnel.js'
+import { pickFreePort, resolveIrohBinary } from '../host/iroh-tunnel.js'
 import { createAgentExecutor } from '../host/executor.js'
 
-const BIN = process.env.IROH_SERVE_BIN
-  || '/media/wangke/OFFICE/workspace/dsh-remote-bridge/iroh-serve/target/release/iroh-serve'
-if (!existsSync(BIN)) {
-  console.error(`iroh-serve 不存在：${BIN}（设 IROH_SERVE_BIN 指定）`)
-  process.exit(1)
-}
+const BIN = resolveIrohBinary()
+if (!existsSync(BIN)) { console.log(`SKIP iroh：未找到 iroh-serve（设 IROH_SERVE_BIN 指定）`); process.exit(0) }
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const TOKEN = 'iroh-e2e-secret'

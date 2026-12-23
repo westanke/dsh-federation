@@ -22,7 +22,8 @@ permissions:
   contents: write
 # 注意：job 级 permissions 没有 workflows 键——GITHUB_TOKEN 按 GitHub 安全设计永远不能
 # 增改 workflow 文件，而 push --mirror 会写入历史中的 .github/workflows/*.yml。
-# 故推送凭证改用 secret MIRROR_PAT（一个带 repo + workflow scope 的 PAT / OAuth token）。
+# 故推送凭证改用 secret MIRROR_PAT（R5：建议换成最小权限 fine-grained PAT / GitHub App token，
+# 仅授本仓 Contents=write + Workflows=write；不要使用账号级 repo+workflow 经典 PAT）。
 
 concurrency:
   group: mirror-sync
@@ -60,14 +61,15 @@ jobs:
           fi
           git clone --mirror "$SRC_URL" "$WORK/mirror.git"
           cd "$WORK/mirror.git"
-          : "${MIRROR_PAT:?仓库 secret MIRROR_PAT 未配置（需带 repo + workflow scope 的 PAT）}"
-          git remote set-url --push origin "https://x-access-token:${MIRROR_PAT}@github.com/${GITHUB_REPOSITORY}.git"
+          : "${MIRROR_PAT:?仓库 secret MIRROR_PAT 未配置（建议最小权限 fine-grained PAT / App token）}"
+          # R5：凭据只走一次性 HTTP header，不写入 .git/config（避免 token 落盘/随 push 泄漏）。
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$MIRROR_PAT" | base64 -w0)"
           # clone --mirror 会设 remote.origin.mirror=true 与默认 refspec +refs/*:refs/*，
           # 显式 refspec 推送前必须清掉，否则报 "--mirror can't be combined with refspecs"。
           # 同时排除 GitHub 保留的 refs/pull/*（会被拒：deny updating a hidden ref）。
           git config --unset-all remote.origin.mirror || true
           git config --unset-all remote.origin.push || true
-          git push --prune origin \
+          git -c "http.extraheader=Authorization: basic ${AUTH_HEADER}" push --prune origin \
             'refs/heads/*:refs/heads/*' \
             'refs/tags/*:refs/tags/*'
           echo "✅ 镜像完成（源：${SRC_LABEL}）"

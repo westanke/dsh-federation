@@ -38,7 +38,11 @@ export class LocalTcpTransport {
 
   log(message) {
     this.options.logger?.(`[fed-transport ${this.peerId}] ${message}`)
-    if (process.env.FED_DEBUG === '1') process.stderr.write(`[fed-transport ${this.peerId}] ${message}\n`)
+    // R10：调试输出只允许脱敏摘要；生产环境不应开启 FED_DEBUG。
+    if (process.env.FED_DEBUG === '1') {
+      const safe = String(message).replace(/(token=|--ticket\s+|TICKET=)(\S+)/gi, '$1<redacted>')
+      process.stderr.write(`[fed-transport ${this.peerId}] ${safe}\n`)
+    }
   }
 
   async start(onEnvelope) {
@@ -156,7 +160,17 @@ export class LocalTcpTransport {
 
   /** 未绑定连接只认首帧 hello：peerId 在白名单且 token 一致。 */
   resolveFrom(socket, envelope) {
-    if (socket.fedPeerId !== undefined) return socket.fedPeerId
+    // R4：已绑定 socket 的后续心跳 hello 也必须校验 token，防止绑定后身份被改写/冒用。
+    if (socket.fedPeerId !== undefined) {
+      if (envelope.t !== 'hello') return socket.fedPeerId
+      if (this.options.authToken && !safeTokenEqual(envelope.token, this.options.authToken)) {
+        this.audit?.record('hello-bad-token', { peer: socket.fedPeerId, reason: 'rehello-token-mismatch' })
+        this.log('rejected re-hello: bad token')
+        socket.destroy()
+        return undefined
+      }
+      return socket.fedPeerId
+    }
     if (envelope.t !== 'hello') return undefined
     const claimed = envelope.from
     if (claimed === this.peerId || claimed.length === 0) {

@@ -185,9 +185,8 @@ export class GitRendezvousClient {
       if (err.status !== 404) throw err
     }
     const createUrl = `${this.p.apiBase}${this.p.createRepoPath}`
-    const createU = this.p.tokenStyle === 'param'
-      ? `${createUrl}?access_token=${encodeURIComponent(this.token)}`
-      : createUrl
+    // R7：POST 建仓的 token 已在 createRepoBody 里，不再重复放进 URL query。
+    const createU = createUrl
     const body = this.p.createRepoBody(this.token, this.repo, this.description)
     await this.request(createU, { method: 'POST', body: JSON.stringify(body) })
     this.repoReady = true

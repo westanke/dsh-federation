@@ -221,6 +221,7 @@ iroh-serve 是纯 TCP 隧道，只搬字节不碰联邦 NDJSON，只换传输层
 - **未验证**：REST 宿主鉴权是浏览器签名 cookie 流程，无浏览器控制，未用真实浏览器验证面板「设置」tab 的渲染与保存点击；如实标注，不用 mock 伪造。
 
 - **0.0.29 安全加固与测试版去兼容（2026-12-23 发布）**：按双端安全审查报告修 H1 入站帧归属、H2 幂等键命名空间、H3 read-only 禁单与 M1/M2/M6/M7/M8 及低危项；随后按用户「测试版能改则改、不用向前兼容」移除全部兼容保留项：`FED2.` scrypt + 每帧 HKDF 密钥与每连接抗重放窗口、`fileAuthRequired` 默认 true、`full` 授权同样 fail-closed（`tools.restrict` → `tools.guard` 兜底）、`invoke-results-query` 按 owner 过滤。`npm run check` 全绿（50 套 e2e + pack，97 处 PASS）。`FED2.` 不向前兼容，双端须同步升级。issue 本地留档 `调查报告/issue-本地留档-20261223-compat-off.md`，完整报告见工作区 `调查报告-dsh-federation安全加固-20261223.md`。
+- **0.0.30 复审残留 R1–R12 全量修复（2026-12-23）**：按 win10 独立复审修复 R1 ticket 异常路径脱敏、R2 profile-write 禁通用代码执行、R3 via 64 跳与 REST 链首、R4 全模式强制 authToken 与心跳重校验、R5 CI 一次性 header 凭据、R6/R7 会合服务回环/禁开放/Header+恒定时间、R8 同域重定向与路径回显、R9 同名不覆盖与落盘权限、R10 审计脱敏/二进制校验、R11 客户端引用转义、R12 测试动态探测。`npm run check` 全绿（50 套 e2e + pack，99 处 PASS）；issue 本地留档 `调查报告/issue-本地留档-20261223-r1-r12.md`，完整报告见工作区 `调查报告-dsh-federation-0.0.29安全复审-20261223.md`。
 - **安全审查加固（2026-12-23，0.0.28 追加）**：按双端安全审查报告修 H1 入站帧归属（reconcile/status/cancel 只认请求方结算与在途，越权固定码 `capability-forbidden` + 审计）、H2 幂等键按来源 peer 命名空间（sha256）、H3 read-only 禁单补齐通用代码执行工具，以及 M1 非回环强制 authToken/恒定时间比较/8s 握手超时、M2 via 不截断、M6 hello 画像净化、M7 ticket 日志脱敏、M8 blockedPeers 透传与低危 realpath/config 回显/loop-guard 64 跳。新增 `test/security-hardening-20261223.mjs`；`npm run check` 全绿。issue 本地留档 `调查报告/issue-本地留档-20261223.md`，完整报告见工作区 `调查报告-dsh-federation安全审查-20261223.md`。
 
 ## 历史

@@ -246,8 +246,9 @@ export class FederationDaemon {
     if (this.started) return
     await this.transport.start((from, envelope) => {
       void this.onEnvelope(from, envelope).catch(err => {
-        this.audit?.record('frame-invalid', { reason: 'handler-error', error: err?.message })
-        this.logger?.(`[federation] 处理帧失败: ${err?.message}`)
+        // R10：只记脱敏错误类别，不把异常文本（可能含宿主路径/凭据）写进审计或日志。
+        this.audit?.record('frame-invalid', { reason: 'handler-error' })
+        this.logger?.('[federation] 处理帧失败: handler-error')
       })
     })
     this.started = true

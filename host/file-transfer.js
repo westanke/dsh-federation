@@ -16,6 +16,7 @@
  * 失败只回固定码（file-* 帧的 code 字段），绝不把宿主绝对路径或内核错误透给对端。
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile, readdir, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -285,14 +286,23 @@ export class FileTransferService {
       // 目标名二次安全校验（与 offer 时一致，防 manifest/目录状态被中途改动）。
       const safe = safeFileName(item.name)
       if (!safe) throw new Error('unsafe-name')
-      await writeFile(path.join(this.dir, safe), content)
+      // R9：同名文件不静默覆盖，追加 -2/-3 序号（保留原文件与 manifest 历史）。
+      let finalName = safe
+      for (let n = 2; existsSync(path.join(this.dir, finalName)); n++) {
+        const dot = safe.lastIndexOf('.')
+        const stem = dot > 0 ? safe.slice(0, dot) : safe
+        const ext = dot > 0 ? safe.slice(dot) : ''
+        finalName = `${stem}-${n}${ext}`
+        if (!safeFileName(finalName)) throw new Error('unsafe-name')
+      }
+      await writeFile(path.join(this.dir, finalName), content, { flag: 'wx' })
       await this._appendManifest({
-        name: safe, size: content.length, sha256, from,
+        name: finalName, size: content.length, sha256, from,
         receivedAt: Date.now(), ...(item.mime ? { mime: item.mime } : {}),
       })
-      this._audit('file-transfer-ok', { peer: from, transferId, name: safe, size: content.length })
+      this._audit('file-transfer-ok', { peer: from, transferId, name: finalName, size: content.length })
       await this._send(from, {
-        t: 'file-done', target: from, transferId, ok: true, name: safe, size: content.length,
+        t: 'file-done', target: from, transferId, ok: true, name: finalName, size: content.length,
       })
     } catch {
       this._audit('file-transfer-runtime-error', { peer: from, transferId })
