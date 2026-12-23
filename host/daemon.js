@@ -217,8 +217,12 @@ export class FederationDaemon {
       ttlMs: Number(options.idempotencyTtlMs) || Number(options.seenInboundTtlMs) || 10 * 60 * 1000,
       logger: options.logger,
     })
-    /** 版本化能力位：hello 上报 agent-v1/file-v1/room-v1/echo-v1（只增不撤）。 */
-    this.advertisedCapabilities = ADVERTISED_CAPABILITIES
+    /** 版本化能力位：hello 上报 agent-v1/file-v1/room-v1/echo-v1（只增不撤）。
+     *  装配层可按内核守卫探测结果传入子集/全集（如 dispatch-guard-v1）。 */
+    this.advertisedCapabilities = Array.isArray(options.advertisedCapabilities)
+      ? options.advertisedCapabilities.slice() : ADVERTISED_CAPABILITIES
+    /** 缓存当前 hello 帧，动态更新能力位后心跳也发新帧。 */
+    this.helloFrame = null
     /** 运行时权限：默认 default（高危需审批+超时拒绝）；peerPermissions 派生高危授权。 */
     this.permissionMode = normalizeMode(options.permissionMode)
     this.peerPermissions = (options.peerPermissions && typeof options.peerPermissions === 'object')
@@ -241,6 +245,28 @@ export class FederationDaemon {
     this.heartbeatTimer = undefined
   }
 
+  /** 构造当前 hello 帧（能力位可能随内核守卫探测动态变化）。 */
+  buildHello() {
+    return {
+      v: 1, t: 'hello', from: this.identity.id,
+      name: this.identity.name, capabilities: this.advertisedCapabilities,
+      ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
+    }
+  }
+
+  /** 动态更新宣告能力位并立即重播 hello；心跳随之后续发送新帧。 */
+  updateAdvertisedCapabilities(caps) {
+    if (!Array.isArray(caps)) return false
+    const next = caps.slice()
+    if (next.length === this.advertisedCapabilities.length
+      && next.every((c, i) => c === this.advertisedCapabilities[i])) return false
+    this.advertisedCapabilities = next
+    this.helloFrame = this.buildHello()
+    if (this.started && this.identity?.capabilities) this.identity.capabilities = next
+    if (this.started) void this.transport.broadcast(this.helloFrame).catch(() => {})
+    return true
+  }
+
   /** 启动：挂传输层，向所有可见 peer 发 hello（身份广播）。 */
   async start() {
     if (this.started) return
@@ -252,15 +278,11 @@ export class FederationDaemon {
       })
     })
     this.started = true
-    const hello = {
-      v: 1, t: 'hello', from: this.identity.id,
-      name: this.identity.name, capabilities: this.advertisedCapabilities,
-      ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
-    }
-    await this.transport.broadcast(hello)
+    this.helloFrame = this.buildHello()
+    await this.transport.broadcast(this.helloFrame)
     // 心跳：定期广播 hello，既维持对端 lastSeen，也让 peers() 能剔除离线节点。
     this.heartbeatTimer = setInterval(() => {
-      void this.transport.broadcast(hello).catch(() => {})
+      void this.transport.broadcast(this.helloFrame || this.buildHello()).catch(() => {})
       // 心跳里顺便探测 peer 存活：超时未刷新的 peer 通知传输层（如 iroh 自动重连）。
       const now = Date.now()
       for (const [id, last] of this.peerLastSeen) {
@@ -808,11 +830,7 @@ export class FederationDaemon {
       // 只在**第一次**见到对方时回 hello（握手对称但收敛）——双方启动时的两次广播
       // 各自触发一次回应，之后不再回，避免「你回我我回你」无限环。
       if (isNew) {
-        await this.transport.send(from, {
-          v: 1, t: 'hello', from: this.identity.id,
-          name: this.identity.name, capabilities: this.advertisedCapabilities,
-          ...(this.identity.env && typeof this.identity.env === 'object' ? { env: this.identity.env } : {}),
-        })
+        await this.transport.send(from, this.helloFrame || this.buildHello())
       }
       // 对端上线（首次 hello 或重连hello）：把离线期间排队的派活 flush 出去。
       this.flushQueued(from)
@@ -1196,6 +1214,7 @@ export class FederationDaemon {
         ...(result.missing ? { missing: result.missing } : {}),
         ...(result.acceptance ? { acceptance: result.acceptance } : {}),
         ...(result.reloadInterrupted ? { reloadInterrupted: true } : {}),
+        ...(typeof result.detail === 'string' ? { detail: result.detail.slice(0, 400) } : {}),
       }
       const settledRecord = result.ok
         ? { ok: true, result: result.result, ...timeFieldsOf(result.result ?? {}) }

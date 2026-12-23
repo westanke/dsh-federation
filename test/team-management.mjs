@@ -14,7 +14,8 @@ const tools = new Map()
 const sections = new Map()
 const disposers = []
 const fakePeers = [
-  { id: 'peer-a', name: 'A', online: true, capabilities: ['agent-v1'], env: { os: 'win32' } },
+  { id: 'peer-a', name: 'A', online: true,
+    capabilities: ['agent-v1', 'dispatch-guard-v1'], env: { os: 'win32' } },
 ]
 const origPeers = FederationDaemon.prototype.peers
 FederationDaemon.prototype.peers = function () { return fakePeers }
@@ -34,6 +35,8 @@ const ctx = {
   on() { return () => {} },
   agentLoop: { async create(id) { return { id, followup() {}, async whenIdle() {}, abort() {} } } },
   webServer: { register() { return () => {} } },
+  // 0.0.30：测试替身补真实内核工具守卫，否则 M9 fail-closed 会拦掉派活（AGENTS.md 第 219 行）。
+  tools: { restrict() {}, guard() {} },
 }
 
 try {

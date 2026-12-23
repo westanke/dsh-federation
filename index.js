@@ -23,7 +23,10 @@ import { AuditLog } from './host/audit-log.js'
 import { createAgentExecutor, FED_GUARD, getSessionVia } from './host/executor.js'
 import { FED_DENIED_TOOLS } from './host/executor.js'
 import { isFederationDescendant } from './host/loop-guard.js'
-import { ADVERTISED_CAPABILITIES, checkDispatchFeatures, capabilitySupported } from './host/capabilities.js'
+import {
+  ADVERTISED_CAPABILITIES, DISPATCH_GUARD_CAPABILITY,
+  checkDispatchFeatures, capabilitySupported, dispatchGuardMissing,
+} from './host/capabilities.js'
 import { createTargetQueue } from './host/target-queue.js'
 import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
@@ -652,14 +655,37 @@ export function apply(ctx, config = {}) {
     maxLines: config.invokeMaxLines || 1000,
     logger: msg => ctx.logger?.info?.(msg),
   })
+  // 0.0.29：派活会话硬守卫状态常驻内存（auditLogDir 留空时诊断也不漏报），
+  // 并按内核 tools.restrict / tools.guard 探测结果动态宣告 dispatch-guard-v1。
+  const kernelGuardProbe = {
+    restrict: typeof ctx.tools?.restrict === 'function',
+    guard: typeof ctx.tools?.guard === 'function',
+  }
+  const kernelGuardSupported = kernelGuardProbe.restrict && kernelGuardProbe.guard
+  const allowGuardDegradation = config.allowGuardDegradation === true
+  let dispatchGuardReady = kernelGuardSupported || allowGuardDegradation
+  let guardState = { status: 'unknown', probe: kernelGuardProbe }
+  let guardDegradedCount = 0
+  const capabilitiesForGuard = ready => ready
+    ? ADVERTISED_CAPABILITIES.slice()
+    : ADVERTISED_CAPABILITIES.filter(c => c !== DISPATCH_GUARD_CAPABILITY)
   const onGuardFailure = (event, detail) => { audit.record(event, detail) }
+  const onGuardState = state => {
+    guardState = state
+    if (state.degraded) guardDegradedCount += 1
+    const ready = state.installed === true || allowGuardDegradation
+    if (ready !== dispatchGuardReady) {
+      dispatchGuardReady = ready
+      daemon.updateAdvertisedCapabilities(capabilitiesForGuard(ready))
+    }
+  }
   // 0.0.28 通用本机自举（方案 E）：首次连接时只在本机探测执行入口并缓存提示，
   // 不绑主机/盘符/路径，不进 hello 与回执正文；画像只报 bootstrapReady 布尔。
   const localBootstrap = bootstrapLocalEnvironment()
-  const allowGuardDegradation = config.allowGuardDegradation === true
   const rawExecutor = createAgentExecutor(ctx, {
     ...agentConfig,
     onGuardFailure,
+    onGuardState,
     allowGuardDegradation,
     bootstrapHint: localBootstrap.hint,
   })
@@ -725,10 +751,11 @@ export function apply(ctx, config = {}) {
 
   const daemon = new FederationDaemon({
     identity: {
-      id: peerId, name, online: true, capabilities: ADVERTISED_CAPABILITIES,
+      id: peerId, name, online: true, capabilities: capabilitiesForGuard(dispatchGuardReady),
       // 握手上报本机简单环境画像（os/arch/language/runtime + 版本与工具边界），对端可见、可引进 prompt。
       env: collectEnvironment(envOptions()),
     },
+    advertisedCapabilities: capabilitiesForGuard(dispatchGuardReady),
     transport,
     executor,
     fileTransfer,
@@ -1346,6 +1373,14 @@ export function apply(ctx, config = {}) {
           const peerCaps = daemon.peers().find(p => p.id === target)?.capabilities
           let capabilityDegraded = []
           const gate = checkDispatchFeatures(peerCaps, effectiveArgs)
+          // 0.0.29：对端已 hello 但未宣告 dispatch-guard-v1，说明其内核缺 tools.restrict/guard
+          // （或未显式允许降级），M9 必然 fail-closed；前置拒绝，不再白建 agent 拿模糊拒绝。
+          if (dispatchGuardMissing(peerCaps)) {
+            return {
+              ok: false, code: 'unsupported-capability', missing: [DISPATCH_GUARD_CAPABILITY],
+              text: '对端内核未提供 tools.restrict / tools.guard，派活会话硬守卫不可用（M9 fail-closed）；请升级对端 DSH 内核，或在其设置面板显式开启 allowGuardDegradation',
+            }
+          }
           if (!gate.ok) {
             if (args?.strictCapabilityGate === true) {
               return { ok: false, code: 'unsupported-capability', missing: gate.missing }
@@ -2287,17 +2322,28 @@ export function apply(ctx, config = {}) {
           audit.enabled ? undefined : '配置 auditLogDir')
         // 0.0.28：把派活会话硬守卫降级事实暴露到诊断面，避免只在审计文件里可查。
         const guardDegraded = audit.read({ limit: 50, event: 'fed-guard-degraded' })
-        if (guardDegraded.length) {
+        const degradedCount = Math.max(guardDegradedCount, guardDegraded.length)
+        const probe = guardState.probe || kernelGuardProbe
+        const probeText = `内核探测 restrict=${probe.restrict ? '有' : '无'} / guard=${probe.guard ? '有' : '无'}`
+        if (guardState.degraded === true || degradedCount > 0) {
+          const reason = guardState.reason || 'tools.restrict and tools.guard unavailable'
           add('dispatchGuard', 'warn',
-            `检测到 ${guardDegraded.length} 次派活会话硬守卫降级（内核 tools.restrict / tools.guard 均不可用），已 fail-closed`,
+            `派活会话硬守卫缺席（${degradedCount} 次；${reason}；${probeText}），${allowGuardDegradation ? '已降级为仅 prompt 约束' : '已 fail-closed'}`,
             allowGuardDegradation
               ? '已开启 allowGuardDegradation，仅受 prompt 约束'
-              : '在设置面板开启 allowGuardDegradation 可放宽为仅 prompt 约束（降低强制力）')
+              : '升级 DSH 内核以恢复硬守卫，或在设置面板开启 allowGuardDegradation（降低强制力）')
+        } else if (guardState.installed === true) {
+          add('dispatchGuard', 'ok',
+            `派活会话硬守卫已安装（${guardState.reason || 'tools.restrict'}；${probeText}）`)
+        } else if (!kernelGuardSupported && !allowGuardDegradation) {
+          add('dispatchGuard', 'warn',
+            `派活会话硬守卫不可用（尚未发生派活；${probeText}），入站派活将 fail-closed`,
+            '升级 DSH 内核以恢复硬守卫，或在设置面板开启 allowGuardDegradation（降低强制力）')
         } else {
           add('dispatchGuard', allowGuardDegradation ? 'warn' : 'ok',
             allowGuardDegradation
-              ? 'allowGuardDegradation=true：硬守卫缺席时降级为仅 prompt 约束'
-              : '派活会话硬守卫默认 fail-closed（allowGuardDegradation=false，full 授权同样适用）')
+              ? `allowGuardDegradation=true：硬守卫缺席时降级为仅 prompt 约束（${probeText}）`
+              : `派活会话硬守卫默认 fail-closed（allowGuardDegradation=false，full 授权同样适用；${probeText}）`)
         }
         add('defaultModel', 'ok',
           `默认 provider=${runtimeModel.provider || '(宿主)'} model=${runtimeModel.model || '(宿主默认)'} effort=${runtimeModel.reasoningEffort || '(宿主)'}`)

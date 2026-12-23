@@ -222,6 +222,7 @@ test/*.mjs               ← e2e（17 套）
 - `测试不固化宿主二进制路径` — 5 套 iroh 测试改用 `resolveIrohBinary()` 动态探测（显式路径校验失败降级自动探测，不崩溃），下载用例按 `process.platform` 选资产；`IROH_SERVE_BIN` 指向失效路径时全量回归仍可通过。回归 `test/iroh-download.mjs` + `test/iroh.mjs` / `mesh` / `reconnect` / `rendezvous` / `iroh-fullmesh`。
 - `认证前别发含 authToken 的 hello` — `LocalTcpTransport.accept` 原对任意入站连接无条件先发 `helloCache`（`outgoing()` 追加 token），持有 ticket/可达端口者不认证即拿到 token 并冒充任意 peerId（R4 失效）；必须客户端先发带 token hello、服务端校验绑定后才回发，`broadcast` 也只写已绑定 socket。回归 `test/encryption.mjs` + `test/security-hardening-20261223.mjs` H1。
 - `PTC run_code 不能进 tools.restrict` — 内核 `dsh-tools` 把 `run_code` 作为保留程序入口，`restrict({deny})` 含它即抛错导致整次守卫失败；必须从 restrict 禁单剔除并叠加 `tools.guard` 执行期硬拒，测试替身要复现该校验而非空实现。回归 `test/security-hardening-20261223.mjs` H2/M6。
+- `诊断别只信 audit.read + 守卫缺席要写进 hello 能力位` — `auditLogDir` 留空时 `AuditLog` 既不缓冲也不落盘，`/federation/diagnostics` 若只读 `audit.read({event:'fed-guard-degraded'})` 会把 M9 fail-closed 报成假 `ok`；守卫探测结果与降级次数必须常驻内存并直读。内核缺 `tools.restrict`/`tools.guard` 时还须在 hello 不宣告 `dispatch-guard-v1`，派活方前置拒绝 `unsupported-capability` 并带修复指引，不再白建 agent 拿模糊 `capability-forbidden`。回归 `test/dispatch-guard-diagnostics.mjs` + `test/capabilities.mjs`。
 
 ---
 

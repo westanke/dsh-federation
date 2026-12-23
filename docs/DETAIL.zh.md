@@ -217,3 +217,11 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **M5 结果落盘禁用与权限**：`resultStoreDir='none'` 与 `invokeStoreDir` 同口径置空禁用；`InvokeStore` 与结果表初始化 `chmodSync` 收紧既有 `0o644` 文件为 `0o600`（Windows 容错）。
 - **M6 PTC 保留名兼容**：内核 `tools.restrict` 禁止命名 `run_code`，`installFedExecutionGuards` 从 restrict 禁单剔除该保留名并叠加执行期 `tools.guard`（完整 deny 集）双层硬守卫；测试替身复现真实保留名校验。
 - 回归：`test/security-hardening-20261223.mjs` 新增 H1/H2/M4/M5 真实运行时断言，`test/context.mjs` 新增 M3 REST 运行时断言与 `resultStoreDir='none'` 断言；`npm run check` 全绿（50 套 e2e + pack，102 处 PASS）。
+
+### 派活硬守卫诊断与能力位前置协商（0.0.30 追加，2026-12-23）
+
+- **只增能力位 `dispatch-guard-v1`**：仅当本端内核提供 `tools.restrict` 与 `tools.guard`（启动期只探 `typeof`、不调用）或显式开启 `allowGuardDegradation` 时，才在 hello 宣告该位；`host/daemon.js` 通过 `buildHello()` / `updateAdvertisedCapabilities()` 重建并重播 hello，心跳帧同步发新能力集；首次入站派活再以 `agent.ctx.tools` 复核。
+- **派活前守卫门禁**：`dispatchGuardMissing(peerCaps)` 对已 hello 但未宣告 `dispatch-guard-v1` 的对端前置回 `unsupported-capability` + `missing: ['dispatch-guard-v1']` 与修复提示（升级内核或显式开启 `allowGuardDegradation`），不再白建 agent 后拿模糊的 `capability-forbidden`；未 hello 完的老 peer 兼容放行。
+- **诊断不依赖审计落盘**：`installFedExecutionGuards` 返回 `probe: { restrict, guard }`，`createAgentExecutor` 新增 `onGuardState` 同步上报内存状态；`/federation/diagnostics` 的 `dispatchGuard` 读内存状态并合并审计历史，打印 `reason` 与内核探测结果，`auditLogDir` 留空时不再报假 `ok`。
+- **失败回执只增 `detail`**：M9 fail-closed 的 `capability-forbidden` 回执附 `detail`（缺席原因 + 修复指引），经 `invoke-done` 失败帧透传（≤400 字）；默认 fail-closed 与 `allowGuardDegradation` 语义不变。
+- 回归：`test/dispatch-guard-diagnostics.mjs` + `test/capabilities.mjs` + `test/team-management.mjs`；`npm run check` 全绿（51 套 e2e + pack）。issue 本地留档 `调查报告/issue-本地留档-派活守卫诊断与能力协商-20261223.md`。

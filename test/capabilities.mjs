@@ -8,12 +8,15 @@ import {
   advertiseFor,
   checkDispatchFeatures,
   requiredCapsForDispatch,
+  DISPATCH_GUARD_CAPABILITY,
+  dispatchGuardMissing,
 } from '../host/capabilities.js'
 
 // === 基线常量 ===
 assert.deepEqual(CAPABILITY_BASE, { AGENT: 'agent', FILE: 'file', ROOM: 'room', ECHO: 'echo', STATUS: 'status' })
 assert.deepEqual(ADVERTISED_CAPABILITIES, [
-  'agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1', 'dispatch-v2', 'dispatch-v3', 'extend-v1',
+  'agent-v1', 'file-v1', 'room-v1', 'echo-v1', 'status-v1',
+  'dispatch-v2', 'dispatch-v3', 'extend-v1', 'dispatch-guard-v1',
 ])
 
 // === versionedCapability：正常 / 非法 ===
@@ -76,5 +79,14 @@ assert.deepEqual(checkDispatchFeatures(peer0026, { acceptance: ['ok'], acceptanc
 assert.deepEqual(checkDispatchFeatures(peer0025, { allowedEffects: 'read-only' }).missing, ['dispatch-v2'])
 assert.equal(checkDispatchFeatures(peer0025, { prompt: 'x' }).ok, true)
 assert.equal(checkDispatchFeatures(undefined, { sessionId: 'fed-1' }).hasProfile, false)
+
+// === 0.0.30 派活硬守卫能力位协商 ===
+assert.equal(DISPATCH_GUARD_CAPABILITY, 'dispatch-guard-v1')
+assert.equal(dispatchGuardMissing(undefined), false, '未 hello 完的老 peer 兼容放行')
+assert.equal(dispatchGuardMissing([]), false)
+assert.equal(dispatchGuardMissing(ADVERTISED_CAPABILITIES), false)
+assert.equal(dispatchGuardMissing(['agent-v1', 'file-v1']), true, '已 hello 但缺硬守卫能力位 → 前置拒绝')
+assert.equal(dispatchGuardMissing(['agent-v1', 'dispatch-guard-v1']), false)
+assert.equal(capabilitySupported(['dispatch-guard-v1'], DISPATCH_GUARD_CAPABILITY), true)
 
 console.log('capabilities: all assertions passed')

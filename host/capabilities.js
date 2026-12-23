@@ -25,10 +25,14 @@ export const ADVERTISED_CAPABILITIES = [
   'dispatch-v2', 'dispatch-v3',
   // 0.0.28 运行期续时（只增不撤）：invoke-extend / invoke-extend-resp。
   'extend-v1',
+  // 0.0.30 派活会话硬守卫就绪（只增不撤）：本端内核提供 tools.restrict / tools.guard，
+  // 或显式开启 allowGuardDegradation；未宣告该位时本端 M9 必然 fail-closed，无法接活。
+  'dispatch-guard-v1',
 ]
 
 export const DISPATCH_V2_CAPABILITY = 'dispatch-v2'
 export const DISPATCH_V3_CAPABILITY = 'dispatch-v3'
+export const DISPATCH_GUARD_CAPABILITY = 'dispatch-guard-v1'
 
 /**
  * 按本次派活参数推导所需的能力位。
@@ -58,6 +62,15 @@ export function checkDispatchFeatures(advertised, args) {
   const hasProfile = Array.isArray(advertised) && advertised.length > 0
   const missing = required.filter(cap => !capabilitySupported(advertised, cap))
   return { ok: missing.length === 0, required, missing, hasProfile }
+}
+
+/**
+ * 对端已 hello（有能力画像）但未宣告 dispatch-guard-v1 → 本端无法安全接派活。
+ * peerCaps 缺席/空数组视为未 hello 完的老 peer，兼容放行（与 daemon.invoke 一致）。
+ */
+export function dispatchGuardMissing(peerCaps) {
+  if (!Array.isArray(peerCaps) || peerCaps.length === 0) return false
+  return !capabilitySupported(peerCaps, DISPATCH_GUARD_CAPABILITY)
 }
 
 const BASE_RE = /^[a-z0-9-]+$/

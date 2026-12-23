@@ -164,6 +164,7 @@ export function installFedExecutionGuards(agent, allowedEffects, { allowGuardDeg
   }
   const restrict = actx?.tools?.restrict
   const guard = actx?.tools?.guard
+  const probe = { restrict: typeof restrict === 'function', guard: typeof guard === 'function' }
   const installGuard = () => {
     if (typeof guard !== 'function') return false
     try {
@@ -178,15 +179,19 @@ export function installFedExecutionGuards(agent, allowedEffects, { allowGuardDeg
       restrict({ deny: deny.filter(name => name !== 'run_code') })
       installGuard()
       suppress()
-      return { installed: true, degraded: false, reason: '' }
+      return { installed: true, degraded: false, reason: '', probe }
     } catch { /* restrict 不可用时继续尝试 guard 兜底 */ }
   }
   if (installGuard()) {
     suppress()
-    return { installed: true, degraded: false, reason: 'tools.guard fallback' }
+    return { installed: true, degraded: false, reason: 'tools.guard fallback', probe }
   }
   const reason = 'tools.restrict and tools.guard unavailable'
-  return { installed: false, degraded: true, reason: allowGuardDegradation ? `${reason} (allowed)` : reason }
+  return {
+    installed: false, degraded: true,
+    reason: allowGuardDegradation ? `${reason} (allowed)` : reason,
+    probe,
+  }
 }
 
 /** ISO 8601 绝对时间（无参=当前时刻）；回执用，替代只给耗时秒数。 */
@@ -387,7 +392,7 @@ export function createAgentExecutor(ctx, options = {}) {
   // 不在此处 emit：由 run 的成功分支统一 emit，避免失败重试留下重复正文。
   async function attempt(selection, state, {
     prompt, contextText, signal, fedAttachments, fedAcceptance, fedAcceptanceStrict,
-    fedAllowedEffects, onGuardFailure, allowGuardDegradation,
+    fedAllowedEffects, onGuardFailure, onGuardState, allowGuardDegradation,
     deadline,
   }) {
     const { provider, model, reasoningEffort } = selection
@@ -450,10 +455,24 @@ export function createAgentExecutor(ctx, options = {}) {
         // 派活会话屏蔽内核引导段 + 隐藏/禁用续跑与再派活工具（A1/A2 硬守卫）。
         // 测试版 fail-closed：任何授权（含 full）在硬守卫不可用时拒绝执行，不降级为纯 prompt 约束。
         const guard = installFedExecutionGuards(state.agent, fedAllowedEffects, { allowGuardDegradation })
+        try {
+          onGuardState?.({
+            installed: guard.installed, degraded: guard.degraded,
+            reason: guard.reason, probe: guard.probe,
+            allowedEffects: fedAllowedEffects, allowed: allowGuardDegradation === true,
+            at: new Date().toISOString(),
+          })
+        } catch { /* 状态采集容错 */ }
         if (guard.degraded) {
           try { onGuardFailure?.('fed-guard-degraded', { reason: guard.reason, allowedEffects: fedAllowedEffects }) } catch { /* 审计容错 */ }
           if (!allowGuardDegradation) {
-            return { outcome: { ok: false, code: 'capability-forbidden' }, retryable: false }
+            return {
+              outcome: {
+                ok: false, code: 'capability-forbidden',
+                detail: `派活会话硬守卫不可用：${guard.reason}；升级对端 DSH 内核，或在其设置面板显式开启 allowGuardDegradation`,
+              },
+              retryable: false,
+            }
           }
         }
       } catch {
@@ -622,6 +641,7 @@ export function createAgentExecutor(ctx, options = {}) {
             fedAcceptanceStrict: params.fedAcceptanceStrict === true,
             fedAllowedEffects: ALLOWED_EFFECTS.includes(params.fedAllowedEffects) ? params.fedAllowedEffects : 'full',
             onGuardFailure: options.onGuardFailure,
+            onGuardState: options.onGuardState,
             allowGuardDegradation: options.allowGuardDegradation === true,
           })
           lastOutcome = outcome
