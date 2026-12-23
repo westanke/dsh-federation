@@ -755,7 +755,7 @@ export function apply(ctx, config = {}) {
     },
     permissionMode: normalizeMode(config.permissionMode ?? config.mode),
     peerPermissions: EDITABLE_CONFIG.peerPermissions(config.peerPermissions) ? config.peerPermissions : {},
-    fileAuthRequired: config.fileAuthRequired === true,
+    fileAuthRequired: config.fileAuthRequired !== false,
     approvalTimeoutMs: EDITABLE_CONFIG.approvalTimeoutMs(config.approvalTimeoutMs)
       ? config.approvalTimeoutMs : 30000,
   })
@@ -1786,7 +1786,7 @@ export function apply(ctx, config = {}) {
       // 复用外层 isFileSendAllowed 路径白名单 + fileTransfer 的体积上限/文件名安全，失败不回显路径。
       offs.push(scope.tools.register({
         name: 'federation_file',
-        description: 'Send a local file to a federated peer, list received files, read a received text file, or remove a received file. IMPORTANT: for action=send, the file must already live inside one of these allowed roots — the session working directory (cwd), the configured default working directory, or the file-transfer receive directory. Paths outside them (e.g. Downloads, Desktop) are rejected with invalid-params even when absolute: copy the file into the working directory first, then send. Received files land in the file-transfer directory (default "federation-files" under the DSH home); list returns the absolute path of each file, and read returns the UTF-8 text of one received file by name (≤64KB). (Outbound send is user-authorized locally; inbound file offers are governed by the daemon permission gate when fileAuthRequired is enabled.)',
+        description: 'Send a local file to a federated peer, list received files, read a received text file, or remove a received file. IMPORTANT: for action=send, the file must already live inside one of these allowed roots — the session working directory (cwd), the configured default working directory, or the file-transfer receive directory. Paths outside them (e.g. Downloads, Desktop) are rejected with invalid-params even when absolute: copy the file into the working directory first, then send. Received files land in the file-transfer directory (default "federation-files" under the DSH home); list returns the absolute path of each file, and read returns the UTF-8 text of one received file by name (≤64KB). (Outbound send is user-authorized locally; inbound file offers are gated by the daemon permission gate by default; disable with fileAuthRequired=false.)',
         parameters: {
           type: 'object',
           properties: {
@@ -2255,15 +2255,15 @@ export function apply(ctx, config = {}) {
         const guardDegraded = audit.read({ limit: 50, event: 'fed-guard-degraded' })
         if (guardDegraded.length) {
           add('dispatchGuard', 'warn',
-            `检测到 ${guardDegraded.length} 次派活会话硬守卫降级（内核 tools.restrict 不可用），非 full 授权已 fail-closed`,
+            `检测到 ${guardDegraded.length} 次派活会话硬守卫降级（内核 tools.restrict / tools.guard 均不可用），已 fail-closed`,
             allowGuardDegradation
-              ? '已开启 allowGuardDegradation，非 full 授权仅受 prompt 约束'
+              ? '已开启 allowGuardDegradation，仅受 prompt 约束'
               : '在设置面板开启 allowGuardDegradation 可放宽为仅 prompt 约束（降低强制力）')
         } else {
           add('dispatchGuard', allowGuardDegradation ? 'warn' : 'ok',
             allowGuardDegradation
-              ? 'allowGuardDegradation=true：非 full 授权在守卫缺席时降级为仅 prompt 约束'
-              : '派活会话硬守卫默认 fail-closed（allowGuardDegradation=false）')
+              ? 'allowGuardDegradation=true：硬守卫缺席时降级为仅 prompt 约束'
+              : '派活会话硬守卫默认 fail-closed（allowGuardDegradation=false，full 授权同样适用）')
         }
         add('defaultModel', 'ok',
           `默认 provider=${runtimeModel.provider || '(宿主)'} model=${runtimeModel.model || '(宿主默认)'} effort=${runtimeModel.reasoningEffort || '(宿主)'}`)

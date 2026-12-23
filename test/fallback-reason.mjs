@@ -99,6 +99,7 @@ function makeStubCtx(behavior, traces) {
         const mode = behavior.get(model) ?? 'ok'
         if (mode === 'create-fail') throw new Error('model create failed at /secret/host/path')
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id,
           followup() {},
           async whenIdle() {

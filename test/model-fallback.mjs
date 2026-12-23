@@ -32,6 +32,7 @@ function makeCtx(behavior, traces) {
         let current = model
         const modeOf = () => behavior.get(current) ?? 'ok'
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id,
           model: {
             select(sel) {

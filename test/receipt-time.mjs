@@ -29,6 +29,7 @@ const assistantEvents = () => [
     agentLoop: {
       async create(id) {
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id,
           followup() {},
           async whenIdle() {},
@@ -86,6 +87,7 @@ console.log('PASS FED_GUARD 禁自动续跑 + 再派活')
     agentLoop: {
       async create(id) {
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id: 'fed-guard-1',
           followup() {},
           async whenIdle() {

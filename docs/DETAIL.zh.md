@@ -124,7 +124,7 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 4. **失败回执绝对时间（B1）**：`federation_dispatch.output.render` 失败分支补拼 `[派活回执] 开始于 … · 完成于 …`，与 `executor.js` / `invoke()` / `client.js receiptLine` 口径一致。
 5. **包内配置模板默认（B2）**：`cordis.patch.yml` 默认改为 `transportMode: 'iroh'` + `rendezvousBackend: 'git'`，与 `index.js` 代码默认及面板联机规则一致（活跃 profile 已是该值，不受影响）。
 6. **配置/文案残留（B3）**：移除 `EDITABLE_CONFIG.name` 与 `/federation/config` 的 `editable.name`、`client.js` 死文案与联机规则中不存在的「房间码」，`cordis.patch.yml` 去掉 `name` 行；`config.name` 仅保留旧配置兼容读取，显示名默认取 `peerId`。
-7. **`file` 高危边界口径（C1）**：`host/permission.js` 与 `index.js` 明确 `decide()` 只裁决**入站能力帧**（`invoke` capability，及可选 `fileAuthRequired=true` 时的入站 `file-offer`）；本机用户主动经 `federation_file` 工具发起的**出站发送**由路径白名单 / 体积上限 / sha256 约束，不走 `decide()`。默认不开 `fileAuthRequired` 以保持兼容，避免打断现有文件传输；边界已写进代码注释、工具描述与本节。
+7. **`file` 高危边界口径（C1）**：`host/permission.js` 与 `index.js` 明确 `decide()` 只裁决**入站能力帧**（`invoke` capability，及 `fileAuthRequired=true` 时的入站 `file-offer`）；本机用户主动经 `federation_file` 工具发起的**出站发送**由路径白名单 / 体积上限 / sha256 约束，不走 `decide()`。测试版 `fileAuthRequired` 默认 `true`（显式 `false` 才关闭）；边界已写进代码注释、工具描述与本节。
 
 ### 房间消息 list 只读磁盘导致「发了看不到」
 
@@ -160,7 +160,7 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **串行队列下移入站层**：`createTargetQueue` 抽到 `host/target-queue.js`；出站按 `target` 在 `daemon.invoke` 排队，入站按本机身份单键串行执行 `executor.run`，统一覆盖工具层、REST `/invoke`、`/invoke/batch`、`/invoke/stream`、@成员快捷派活。**契约变化**：REST batch 同 target 由并发改为串行（这是消除并发 dispose 的必要修正）；`invoke-status` / `invoke-reconcile` 等查询帧不排队；满队列回固定码 `busy`。
 - **会话续接与跨节点任务板**：`recentSessions` 落盘 `var/federation-sessions.json`，同 target 未显式给 `sessionId` 时自动复用最近 `fed-` 会话（`autoResumeSession:false` 可关）；结果表启动时从 `index.json` 回放；任务板合并本机在途/结果表/invokeStore 失败历史与在线 peer 的在途、最近结算索引。
 - **严格验收**：`acceptanceStrict:true` 经 `params.fedAcceptanceStrict` 传对端，`validateAcceptance` 要求全部字段存在且非空，否则返回固定码 `acceptance-incomplete` + `missing`，不再 `ok:true`。
-- **副作用分级与 fail-closed**：`profile-write` 在 deny 集追加 `plugin_manager` / `install_bundle` / `adb_sh` 等越界工具；`installFedExecutionGuards` 在 `tools.restrict` 缺席时返回 `degraded`，非 `full` 授权直接收敛为 `capability-forbidden` 并写审计 `fed-guard-degraded`（`allowGuardDegradation:true` 可显式放宽）。
+- **副作用分级与 fail-closed**：`profile-write` 在 deny 集追加 `plugin_manager` / `install_bundle` / `adb_sh` 等越界工具；`installFedExecutionGuards` 在 `tools.restrict` 缺席时尝试 `tools.guard` 兜底，两者皆无则返回 `degraded`，**含 `full` 在内的所有授权**都收敛为 `capability-forbidden` 并写审计 `fed-guard-degraded`（`allowGuardDegradation:true` 可显式放宽）。
 - **契约能力门控与时钟统一**：hello 能力位追加 `dispatch-v2`（0.0.26 新参数）与 `dispatch-v3`（严格验收/主动核对），只增不撤；`checkDispatchFeatures` 在派活前校验，严格模式回 `unsupported-capability` + `missing`，默认显式降级并标 `capabilityDegraded`。回执主时间 `startedAt`/`endedAt`/`durationMs` 统一取发起端时钟，对端时间另放 `remoteStartedAt`/`remoteEndedAt`（跨主机时钟不同步时不误判时序）。
 
 回归 `test/reliability-fixes.mjs`（7 项全覆盖）+ `test/capabilities.mjs` + `test/third-batch.mjs`；`npm run check` 全绿。完整调查见工作区 `调查报告-dsh-federation全量缺陷与修正报告-20261222.md`。
@@ -180,12 +180,24 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 
 ### 安全审查加固（0.0.28 追加，2026-12-23）
 
-按双端安全审查报告（本机 + Gitee 克隆独立复核，结果一致）修复，帧名与既有字段不变，仅收紧归属与拒绝语义，保持功能完整与向后兼容：
+按双端安全审查报告（本机 + Gitee 克隆独立复核，结果一致）修复，帧名与既有字段不变，仅收紧归属与拒绝语义，保持功能完整：
 
 - **入站帧归属校验（H1）**：`settledByCallId` 与 `IdempotencyStore` 记录归属 peer（`owner`）；`invoke-reconcile` / `invoke-status` / `invoke-cancel` 只认请求方自己的结算与在途任务。跨 peer 核对返回 `ok:false` + 固定码 `capability-forbidden`（`invoke-reconcile-resp` 透传 `ok`/`code`），跨 peer 取消写审计 `invoke-cancel-denied` 并忽略。
 - **幂等键 peer 命名空间（H2）**：入站 `idempotencyKey || callId` 改为 `sha256(from + \0 + clean)`（64 hex，满足 `KEY_RE`），跨 peer 同键不再互相重放或抢占；同 peer 重放语义不变。
 - **read-only 禁单补齐（H3）**：`FED_READ_ONLY_DENIED` 包含 `FED_PROFILE_WRITE_DENIED` 与 `run_code` / `cua_run_code` / `codebuddy_ask`；`read-only ⊇ profile-write ⊇ FED_DENIED_TOOLS`。
 - **传输与执行加固（M1/M2/M6/M7/M8）**：direct 非回环监听缺 `authToken` 时 daemon 不启用（管理面 `/federation/diagnostics` 仍可达，报 `authToken: error`）；`hello` token 用 SHA-256 + `timingSafeEqual` 恒定时间比较，未绑定 socket 8s 握手超时；`via` 在执行层不再截断（daemon `MAX_VIA_HOPS=64` 且超长拒帧）；hello 自报画像与成员备注字符白名单净化；`iroh-tunnel.js` 的 ticket 日志与异常文本脱敏；`MeshManager` 透传 `blockedPeers`。
 - **低危收敛**：config 诊断只回 gitToken 来源类别；文件发送白名单先 `realpath`；`loop-guard` 跳数对齐 64；CI 资产名 basename 校验。
-- **保留兼容设计**：`sharedSecret` 派生算法与 `fileAuthRequired` 默认值未改（避免破坏双端互通与既有功能）；`invoke-results-query` 仅回不含正文的结算索引（任务板依赖）。
+- **本轮保留的兼容项**：`sharedSecret` 派生算法、`fileAuthRequired` 默认值、`full` 授权降级与 `invoke-results-query` 未过滤 owner；已按用户「测试版不用向前兼容」在下一节全部移除。
 - 回归 `test/security-hardening-20261223.mjs` + `test/reliability-fixes.mjs`；`npm run check` 全绿。
+
+### FED2 密文帧与每连接抗重放窗口
+
+测试版不向前兼容：`host/crypto.js` 的 `deriveKey` 由单次 SHA-256 改 `scryptSync` 慢哈希派生主密钥，`encryptLine` 每帧随机 16B salt 经 `hkdfSync` 派生独立帧密钥 + 12B IV AES-256-GCM，线格式升 `FED2.<saltB64>.<ivB64>.<tagB64>.<ctB64>`；无前缀、旧 `FED1.`、明文与认证失败一律返回 `null`。`LocalTcpTransport.accept` 每连接建 4096 条 SHA-256 密文帧 FIFO 窗口（`createLineReplayGuard`），重复密文帧拒收并写审计 `cipher-replay`；窗口按连接独立，避免 `helloCache` 在新连接重放 hello 被误判。双端必须同步升级。回归 `test/audit-fixes.mjs` + `test/encryption.mjs` + `test/security-hardening-20261223.mjs`。
+
+### full 授权同样 fail-closed 与 tools.guard 兜底
+
+内核 `ToolsService` 同时提供 `restrict`（作用域级禁单）与 `guard`（执行期硬拒绝，返回字符串即拒）。`installFedExecutionGuards` 先试 `restrict`，再试 `guard(exec => denySet.has(exec.name) ? ... : undefined)` 兜底；两者皆无则无条件 `degraded`，`executor` 对含 `full` 在内的所有授权收敛 `capability-forbidden`（`allowGuardDegradation:true` 可显式放宽）。这样既去掉 `full` 兼容口子，又不打断当前缺少 `tools.restrict` 的内核派活。回归 `test/reliability-fixes.mjs` #6 + `test/security-hardening-20261223.mjs`。
+
+### 测试版去兼容全量加固（2026-12-23 追加）
+
+用户明确「现在是测试版本，能改则改。功能完整就好，不用向前兼容」，移除上一轮全部兼容保留项：①`fileAuthRequired` 默认 `true`（`index.js` / `daemon.js` 均改 `!== false`，显式 `false` 关闭）；②`invoke-results-query` 先按 `settledOwnerByCallId` 过滤 `owner === from` 再取最近 limit 条，第三方无法枚举他人结算索引，任务板 `federation_tasks {includeRemote:true}` 仍可读自己派给对端的结算；③上述 `FED2` 密钥派生与抗重放窗口；④上述 `full` 授权 fail-closed 与 `tools.guard` 兜底。回归 `test/security-hardening-20261223.mjs` + `test/file-transfer.mjs` + `npm run check` 全绿（50 套 e2e + pack）；issue 本地留档 `调查报告/issue-本地留档-20261223-compat-off.md`。

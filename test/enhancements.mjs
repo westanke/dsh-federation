@@ -154,6 +154,7 @@ async function withPair(fn) {
     agentLoop: {
       async create(id) {
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id,
           followup() {},
           async whenIdle() { await sleep(agentDelayMs) },

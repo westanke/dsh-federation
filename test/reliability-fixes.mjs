@@ -209,7 +209,18 @@ try {
     assert.equal(events[0]?.event, 'fed-guard-degraded', '守卫软降级写审计')
     const allowed = await executor.run({ capability: 'agent', params: { prompt: 'x', fedAllowedEffects: 'full' } }, () => {})
     assert.equal(allowed.ok, false) // stub 无正文 → runtime-error，但不应被 fail-closed 提前拦
-    assert.notEqual(allowed.code, 'capability-forbidden', 'full 授权保持兼容')
+    assert.equal(allowed.code, 'capability-forbidden', '测试版 full 授权在硬守卫缺席时同样 fail-closed')
+
+    // tools.guard 兜底：restrict 缺席时仍能装执行期硬拒绝，保证内核缺乏 restrict 时功能完整。
+    const guardCalls = []
+    const fallback = installFedExecutionGuards({
+      ctx: { tools: { guard: fn => guardCalls.push(fn) } },
+    }, 'full')
+    assert.equal(fallback.installed, true)
+    assert.equal(fallback.degraded, false)
+    assert.equal(fallback.reason, 'tools.guard fallback')
+    assert.match(guardCalls[0]({ name: 'federation_dispatch' }), /denied/, 'full 授权仍硬禁反向派活')
+    assert.equal(guardCalls[0]({ name: 'bash' }), undefined, 'full 授权允许 bash')
   }
   console.log('PASS #6 allowedEffects 分级 + 守卫 fail-closed 与审计')
 

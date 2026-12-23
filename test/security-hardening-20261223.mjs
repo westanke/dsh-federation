@@ -15,6 +15,8 @@ import path from 'node:path'
 import net from 'node:net'
 import { FederationDaemon } from '../host/daemon.js'
 import { createLoopbackHub } from '../host/transport.js'
+import { encodeFedEnvelope } from '../host/transport.js'
+import { deriveKey, encryptLine } from '../host/crypto.js'
 import { deniedToolsFor, installFedExecutionGuards } from '../host/executor.js'
 import { LocalTcpTransport } from '../host/local-transport.js'
 import { redactTicket } from '../host/iroh-tunnel.js'
@@ -244,6 +246,70 @@ try {
     assert.match(src('host/loop-guard.js'), /i < 64/, 'loop-guard 跳数与 daemon 对齐')
   }
   console.log('PASS M8 与低危加固断言')
+
+  // ── 测试版去兼容：invoke-results-query 按 owner 过滤，任务板仍能读自己的结算 ──
+  {
+    const { a, b, c } = makeTriad({
+      executorB: {
+        async run(req) {
+          return { ok: true, result: { text: `FOR-${req.params.who}`, sessionId: 'fed-B' } }
+        },
+      },
+    })
+    for (const d of [a, b, c]) await d.start()
+    await a.invoke({
+      callId: 'owner-call-a', target: 'B', capability: 'agent',
+      idempotencyKey: 'owner-key-a', params: { who: 'A' },
+    }, () => {})
+    const own = await a.queryRemoteResults('B')
+    assert.equal(own.ok, true)
+    assert.ok(own.rows.some(r => r.callId === 'owner-call-a'), '发起方仍可查到自己的结算索引（任务板功能完整）')
+    const foreign = await c.queryRemoteResults('B')
+    assert.equal(foreign.ok, true)
+    assert.ok(!foreign.rows.some(r => r.callId === 'owner-call-a'), '第三方不得枚举他人结算索引')
+    await a.close(); await b.close(); await c.close()
+  }
+  console.log('PASS results-query owner 过滤')
+
+  // ── 测试版去兼容：fileAuthRequired 默认 true + full 授权 fail-closed ──
+  {
+    const hub = createLoopbackHub()
+    const d = new FederationDaemon({ identity: { id: 'D', name: 'D' }, transport: hub.transport('D') })
+    assert.equal(d.fileAuthRequired, true, 'file-offer 高危门禁默认开启')
+    assert.match(src('index.js'), /fileAuthRequired: config\.fileAuthRequired !== false/, '装配层默认开启')
+    assert.match(src('host/executor.js'), /tools\.guard fallback/, 'restrict 缺席时以 tools.guard 兜底')
+    assert.equal(installFedExecutionGuards({ ctx: {} }, 'full').degraded, true, 'full 授权守卫缺席也应降级')
+  }
+  console.log('PASS fileAuthRequired 默认开启 + full 授权 fail-closed')
+
+  // ── M10：真实 TCP 上重复密文帧拒收 + 明文帧拒绝 ──
+  {
+    const events = []
+    const transport = new LocalTcpTransport({
+      peerId: 'S', sharedSecret: 'replay-secret', listenHost: '127.0.0.1', listenPort: 0,
+      audit: { record: (event, detail) => events.push({ event, ...detail }) },
+    })
+    const received = []
+    await transport.start((from, env) => received.push({ from, env }))
+    const key = deriveKey('replay-secret')
+    const hello = encryptLine(encodeFedEnvelope({ v: 1, t: 'hello', from: 'R', name: 'R' }) + '\n', key)
+    await new Promise(resolve => {
+      const sock = net.connect(transport.boundPort, '127.0.0.1', () => {
+        sock.write(hello + '\n')
+        setTimeout(() => {
+          sock.write(hello + '\n')            // 重放同一密文帧
+          sock.write(JSON.stringify({ v: 1, t: 'hello', from: 'P', name: 'P' }) + '\n') // 明文注入
+          setTimeout(() => { sock.destroy(); resolve() }, 80)
+        }, 60)
+      })
+    })
+    await transport.close()
+    assert.equal(received.length, 1, '仅首帧合法 hello 进入 daemon')
+    assert.equal(received[0].from, 'R')
+    assert.ok(events.some(e => e.event === 'cipher-replay'), '重复密文帧写 cipher-replay 审计')
+    assert.ok(events.some(e => e.event === 'cipher-reject'), '明文帧写 cipher-reject 审计')
+  }
+  console.log('PASS M10 密文帧抗重放')
 } finally {
   rmSync(TMP, { recursive: true, force: true })
 }

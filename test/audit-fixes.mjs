@@ -3,7 +3,8 @@
  *
  * 覆盖本次修复中可独立验证的纯函数/静态契约：
  *   - S2  isHighRisk 兼容版本化能力位（file-v1 → file）
- *   - M4  decryptLine strict 模式拒绝明文帧
+ *   - M4  decryptLine 拒绝明文与 FED1. 帧，FED2. 每帧随机 salt 解密
+ *   - M10 有界密文帧抗重放窗口
  *   - M3/W2 safeFileName 拒绝 Windows 保留设备名（含扩展名）
  *   - M1  源码含 sha 双源一致判据
  *   - M7  extractAssistantText 只取最后一条 assistant 正文（运行态）
@@ -19,7 +20,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { isHighRisk } from '../host/permission.js'
-import { deriveKey, encryptLine, decryptLine } from '../host/crypto.js'
+import { deriveKey, encryptLine, decryptLine, createLineReplayGuard } from '../host/crypto.js'
 import { safeFileName } from '../host/file-transfer.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -34,13 +35,25 @@ function main() {
     assert.equal(isHighRisk(cap), false, `${JSON.stringify(cap)} 不应为高危`)
   }
 
-  // M4：配了 sharedSecret 时严格模式拒绝明文帧，密文帧正常解密。
+  // M4/M3：FED2 密文正常解密；明文与旧 FED1. 一律拒绝（不向前兼容）。
   const key = deriveKey('shared-secret')
   const plain = JSON.stringify({ t: 'hello', from: 'peer-a' })
   const wire = encryptLine(plain, key)
-  assert.equal(decryptLine(wire, key, true), plain, '密文帧严格模式应正常解密')
-  assert.equal(decryptLine(plain, key, true), null, '明文帧严格模式应被拒绝')
-  assert.equal(decryptLine(plain, key, false), plain, '兼容模式明文帧仍放行')
+  assert.ok(wire.startsWith('FED2.'), '线格式应为 FED2.')
+  assert.equal(decryptLine(wire, key), plain, '密文帧应正常解密')
+  assert.equal(decryptLine(plain, key), null, '明文帧应被拒绝')
+  assert.equal(decryptLine(wire.replace(/^FED2\./, 'FED1.'), key), null, '旧 FED1. 帧应被拒绝')
+  const wire2 = encryptLine(plain, key)
+  assert.notEqual(wire, wire2, '相同明文每帧应产生不同密文（随机 salt/IV）')
+  assert.equal(decryptLine(wire2, key), plain)
+
+  // M10：有界重放窗口拒收重复密文帧，容量上限内不无界增长。
+  const replay = createLineReplayGuard(2)
+  assert.equal(replay.seen(wire), false, '首次出现的密文帧放行')
+  assert.equal(replay.seen(wire), true, '重复密文帧判为重放')
+  assert.equal(replay.seen(wire2), false)
+  assert.equal(replay.seen(encryptLine('other', key)), false)
+  assert.equal(replay.size, 2, '窗口有界')
 
   // M3/W2：Windows 保留设备名（含带扩展名）一律拒绝；普通中文名放行。
   for (const bad of ['CON', 'con', 'NUL', 'AUX.txt', 'COM1', 'com9.log', 'LPT2', 'PRN', 'CON.txt']) {

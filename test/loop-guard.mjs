@@ -35,6 +35,7 @@ const ctx = {
     async create(id, options, meta) {
       seenId = id
       return {
+        ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
         id,
         followup(msg) { seenMsg = msg.content[0].text },
         async whenIdle() {},

@@ -100,7 +100,7 @@ const sanitizeHelloEnv = env => {
  * @property {InvokeExecutor} [executor] 收到对端派活时的执行器；缺省 echoExecutor（回显，不接真实 agent）。
  * @property {(peerId: string) => boolean} [isPeerAllowed] 派活是否允许发给该 target（缺省放行；收紧时注入）。
  * @property {import('./file-transfer.js').FileTransferService} [fileTransfer] 文件传输服务；file-* 帧转交它处理。
- * @property {boolean} [fileAuthRequired] file-offer 是否走高危权限门禁（S2）；缺省 false 保持兼容。
+ * @property {boolean} [fileAuthRequired] file-offer 是否走高危权限门禁（S2）；缺省 true，显式 false 关闭。
  * @property {string} [idempotencyDir] 幂等结算落盘目录；缺省 var/federation-idem，显式 'none' 禁用。
  * @property {(info: {callId: string, target: string, request: object, result: object, reason: string}) => void} [onSettled] 在途结算钩子（写结果表/历史）。
  * @property {(info: {callId: string, target: string, request: object, result: object}) => void} [onLateResult] 迟到结算回填钩子。
@@ -224,8 +224,8 @@ export class FederationDaemon {
     this.peerPermissions = (options.peerPermissions && typeof options.peerPermissions === 'object')
       ? options.peerPermissions : {}
     this.approvalTimeoutMs = Number(options.approvalTimeoutMs) || 30000
-    /** 文件传输高危门禁开关（S2）：开启后 file-offer 必须过 decide()。 */
-    this.fileAuthRequired = options.fileAuthRequired === true
+    /** 文件传输高危门禁开关（S2）：默认开启，file-offer 必须过 decide()；显式 false 才关闭。 */
+    this.fileAuthRequired = options.fileAuthRequired !== false
     /** 房间消息订阅者（桥把消息推给手机客户端）。 */
     this.roomListeners = new Set()
     this.roomSequence = 0
@@ -963,15 +963,21 @@ export class FederationDaemon {
       return
     }
     if (framed.t === 'invoke-results-query') {
-      // 0.0.27 跨节点任务板：只回最近结算索引（不含正文/大 result），防超帧。
+      // 跨节点任务板：只回请求方自己派活的结算索引（不含正文/大 result），防超帧与越权枚举。
       const limit = Math.max(1, Math.min(20, Number(framed.limit) || 10))
-      const rows = [...this.settledByCallId.entries()].slice(-limit).map(([callId, result]) => ({
-        callId,
-        ok: result?.ok === true,
-        status: result?.ok === true ? 'ok' : 'failed',
-        ...(result?.code ? { code: result.code } : {}),
-        ...(result?.endedAt || result?.result?.endedAt ? { endedAt: result.endedAt || result.result.endedAt } : {}),
-      }))
+      const rows = [...this.settledByCallId.entries()]
+        .filter(([callId]) => {
+          const owner = this.settledOwnerByCallId.get(callId)
+          return !owner || owner === from
+        })
+        .slice(-limit)
+        .map(([callId, result]) => ({
+          callId,
+          ok: result?.ok === true,
+          status: result?.ok === true ? 'ok' : 'failed',
+          ...(result?.code ? { code: result.code } : {}),
+          ...(result?.endedAt || result?.result?.endedAt ? { endedAt: result.endedAt || result.result.endedAt } : {}),
+        }))
       void this.transport.send(from, {
         v: 1, t: 'invoke-results-resp', from: this.identity.id,
         requestId: framed.requestId, ok: true, rows,

@@ -22,6 +22,7 @@ const NET = 'rc-net', RTOK = 'rc-token', AUTH = 'fed-auth'
 const stub = text => ({
   async create(id, options, meta) {
     return {
+      ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
       id, options, meta,
       followup(m) { this._m = m },
       async whenIdle() { await wait(20) },

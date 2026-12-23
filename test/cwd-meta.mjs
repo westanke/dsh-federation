@@ -24,6 +24,7 @@ function makeCtx(extra = {}) {
     agentLoop: {
       async create(id, options, meta) {
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id,
           followup() {},
           async whenIdle() {},
@@ -61,7 +62,7 @@ async function main() {
     const ctx = makeCtx()
     ctx.agentLoop.create = async (id, options, meta) => {
       seen = meta
-      return { id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
+      return { ctx: { tools: { restrict() {} } }, id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
         { data: { type: 'assistant/message', message: { content: [{ type: 'text', text: 'OK' }] } } },
       ] } } }
     }
@@ -76,7 +77,7 @@ async function main() {
     const ctx = makeCtx({ workingDirectory: { defaultDirectory: '/home/wangke/.dsh' } })
     ctx.agentLoop.create = async (id, options, meta) => {
       seen = meta
-      return { id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
+      return { ctx: { tools: { restrict() {} } }, id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
         { data: { type: 'assistant/message', message: { content: [{ type: 'text', text: 'OK' }] } } },
       ] } } }
     }
@@ -92,7 +93,7 @@ async function main() {
     const ctx = makeCtx({ workingDirectory: undefined }) // workingDirectory 服务缺席
     ctx.agentLoop.create = async (id, options, meta) => {
       seen = meta
-      return { id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
+      return { ctx: { tools: { restrict() {} } }, id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
         { data: { type: 'assistant/message', message: { content: [{ type: 'text', text: 'OK' }] } } },
       ] } } }
     }
@@ -106,7 +107,7 @@ async function main() {
     const ctx = makeCtx()
     ctx.agentLoop.create = async (id, options, meta) => {
       seen = meta
-      return { id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
+      return { ctx: { tools: { restrict() {} } }, id, followup() {}, async whenIdle() {}, session: { ownEvents() { return [
         { data: { type: 'assistant/message', message: { content: [{ type: 'text', text: 'OK' }] } } },
       ] } } }
     }

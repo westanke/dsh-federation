@@ -27,6 +27,7 @@ async function main() {
         creates.push({ id, model: options.model })
         let current = options.model
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id,
           model: {
             select(sel) {

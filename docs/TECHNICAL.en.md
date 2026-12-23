@@ -27,7 +27,8 @@ Override the `federation-panel` `config` in DSH's `cordis.patch.yml`. Any change
     idempotencyDir: ''      # idem-key persistence dir; default var/federation-idem; only explicit 'none' disables
     invokeStoreDir: ''      # dispatch history; default var/federation-invoke; 'none' disables
     resultStoreDir: ''      # result table; default var/federation-results
-    allowGuardDegradation: false  # fail closed for non-full scopes when tools.restrict is absent; true opts out
+    allowGuardDegradation: false  # fail closed for all scopes (incl. full) when tools.restrict/guard are absent; true opts out
+    fileAuthRequired: true  # high-risk gate on inbound file-offer; explicit false disables
     idempotencyMaxLines: 1000
     idempotencyTtlMs: 600000
     permissionMode: default # default|auto|full-access|bypass; default = high-risk needs approval + timeout-reject

@@ -61,6 +61,7 @@ function makeCtx(traces, disposers = []) {
     agentLoop: {
       async create(id) {
         return {
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           id, followup() {}, async whenIdle() {},
           session: { ownEvents() { return [] } }, abort() {},
         }
@@ -161,6 +162,8 @@ async function testEndToEnd() {
   apply(makeCtx(tracesB, dispB), {
     ...base, peerId: 'B', name: 'B', listenPort: 39162,
     allowedPeers: ['A'], fileTransferDir: dirB,
+    // fileAuthRequired 默认 true：入站 file-offer 需给对端高危及文件授权。
+    peerPermissions: { A: { highRiskGranted: true } },
     dialHost: '127.0.0.1', dialPort: 39161,
   })
   await sleep(350)

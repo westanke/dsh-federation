@@ -15,6 +15,7 @@ function stubAgentLoop(text) {
   return {
     async create(id, options, meta) {
       return {
+        ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
         id,
         options,
         meta,

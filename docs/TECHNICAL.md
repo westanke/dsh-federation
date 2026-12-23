@@ -27,7 +27,8 @@
     idempotencyDir: ''      # 幂等键持久化目录；默认 var/federation-idem；显式 'none' 才禁用（失败也落表）
     invokeStoreDir: ''      # 派活历史；默认 var/federation-invoke；'none' 禁用
     resultStoreDir: ''      # 结果表；默认 var/federation-results
-    allowGuardDegradation: false  # 非 full 授权且内核 tools.restrict 缺席时 fail-closed；true 可显式放宽
+    allowGuardDegradation: false  # 内核 tools.restrict / tools.guard 均缺席时 fail-closed（含 full）；true 可显式放宽
+    fileAuthRequired: true  # 入站 file-offer 高危门禁；显式 false 关闭
     idempotencyMaxLines: 1000
     idempotencyTtlMs: 600000
     permissionMode: default # default|auto|full-access|bypass；默认高危需审批+超时拒绝

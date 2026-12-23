@@ -80,6 +80,8 @@ function makeCtx(traces, disposers = []) {
         traces.creates.push({ id, options, meta })
         return {
           id,
+          // 真实内核 agent 带作用域级 tools.restrict，派活硬守卫据此安装（测试版全授权 fail-closed）。
+          ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           followup(message) { traces.followups.push({ id, message }) },
           async whenIdle() {},
           session: { ownEvents() { return [

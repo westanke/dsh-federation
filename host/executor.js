@@ -127,33 +127,41 @@ export function deniedToolsFor(allowedEffects) {
 }
 
 /**
- * 安装派活会话硬守卫（0.0.27 fail-closed）。
- * restrict 缺席时不再静默降级为仅 prompt 约束：非 full 授权直接返回 degraded=true，
- * 由 executor 收敛为 capability-forbidden 并写审计；full 授权仍保持兼容。
+ * 安装派活会话硬守卫（测试版不向前兼容，全授权 fail-closed）。
+ * 依次尝试 tools.restrict（作用域级禁单）与 tools.guard（执行期硬拒绝）；
+ * 两者皆不可用则无条件返回 degraded=true，由 executor 对所有授权（含 full）
+ * 收敛为 capability-forbidden 并写审计；allowGuardDegradation:true 才允许放宽。
  */
 export function installFedExecutionGuards(agent, allowedEffects, { allowGuardDegradation = false } = {}) {
   const actx = agent?.ctx
+  const deny = deniedToolsFor(allowedEffects)
+  const denySet = new Set(deny)
+  const suppress = () => {
+    for (const name of FED_SUPPRESSED_SECTIONS) {
+      try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 引导段缺席容错 */ }
+    }
+  }
   const restrict = actx?.tools?.restrict
-  if (typeof restrict !== 'function') {
-    if (allowedEffects !== 'full' && !allowGuardDegradation) {
-      return { installed: false, degraded: true, reason: 'tools.restrict unavailable' }
+  if (typeof restrict === 'function') {
+    try {
+      restrict({ deny })
+      suppress()
+      return { installed: true, degraded: false, reason: '' }
+    } catch { /* restrict 不可用时继续尝试 guard 兜底 */ }
+  }
+  const guard = actx?.tools?.guard
+  if (typeof guard === 'function') {
+    try {
+      guard(exec => denySet.has(exec?.name) ? 'federation dispatch guard: tool denied by allowedEffects' : undefined)
+      suppress()
+      return { installed: true, degraded: false, reason: 'tools.guard fallback' }
+    } catch (err) {
+      const reason = `tools.guard failed: ${err?.message || 'error'}`
+      return { installed: false, degraded: true, reason: allowGuardDegradation ? `${reason} (allowed)` : reason }
     }
-    return { installed: false, degraded: true, reason: 'tools.restrict unavailable (allowed)' }
   }
-  let installed = false
-  try {
-    restrict({ deny: deniedToolsFor(allowedEffects) })
-    installed = true
-  } catch (err) {
-    if (allowedEffects !== 'full' && !allowGuardDegradation) {
-      return { installed: false, degraded: true, reason: `tools.restrict failed: ${err?.message || 'error'}` }
-    }
-    return { installed: false, degraded: true, reason: 'tools.restrict failed (allowed)' }
-  }
-  for (const name of FED_SUPPRESSED_SECTIONS) {
-    try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 引导段缺席容错 */ }
-  }
-  return { installed, degraded: !installed, reason: installed ? '' : 'systemPrompt.section unavailable' }
+  const reason = 'tools.restrict and tools.guard unavailable'
+  return { installed: false, degraded: true, reason: allowGuardDegradation ? `${reason} (allowed)` : reason }
 }
 
 /** ISO 8601 绝对时间（无参=当前时刻）；回执用，替代只给耗时秒数。 */
@@ -415,11 +423,11 @@ export function createAgentExecutor(ctx, options = {}) {
         // 把链挂到 agent，工具层派活时读它续传；挂不上（冻结对象）只降级，不影响主流程。
         try { state.agent.federationVia = state.via.slice() } catch { /* 降级 */ }
         // 派活会话屏蔽内核引导段 + 隐藏/禁用续跑与再派活工具（A1/A2 硬守卫）。
-        // 0.0.27 fail-closed：非 full 授权且硬守卫不可用时拒绝执行，不静默降级为纯 prompt 约束。
+        // 测试版 fail-closed：任何授权（含 full）在硬守卫不可用时拒绝执行，不降级为纯 prompt 约束。
         const guard = installFedExecutionGuards(state.agent, fedAllowedEffects, { allowGuardDegradation })
         if (guard.degraded) {
           try { onGuardFailure?.('fed-guard-degraded', { reason: guard.reason, allowedEffects: fedAllowedEffects }) } catch { /* 审计容错 */ }
-          if (fedAllowedEffects !== 'full' && !allowGuardDegradation) {
+          if (!allowGuardDegradation) {
             return { outcome: { ok: false, code: 'capability-forbidden' }, retryable: false }
           }
         }

@@ -151,7 +151,7 @@ console.log('PASS B2/B3：包内配置默认与面板文案对齐')
 const { decide } = await import('../host/permission.js')
 assert.equal(decide({ mode: 'default', capability: 'file' }).needsApproval, true, 'C1 入站 file 应仍判高危')
 assert.ok(permSrc.includes('策略边界'), 'C1 应在 permission.js 写明入站/出站边界')
-assert.ok(indexSrc.includes('fileAuthRequired: config.fileAuthRequired === true'), 'C1 入站 file-offer 严格模式应可开启')
+assert.ok(indexSrc.includes('fileAuthRequired: config.fileAuthRequired !== false'), 'C1 入站 file-offer 门禁应默认开启')
 assert.ok(indexSrc.includes('if (!isFileSendAllowed(p)) return { ok: false, code: \'invalid-params\' }'),
 'C1 出站工具应有路径白名单约束')
 console.log('PASS C1：file 高危判定的入站/出站边界口径一致')

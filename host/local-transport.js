@@ -8,7 +8,7 @@
 import net from 'node:net'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { decodeFedEnvelope, encodeFedEnvelope, FED_FRAME_MAX_BYTES } from './transport.js'
-import { deriveKey, encryptLine, decryptLine } from './crypto.js'
+import { deriveKey, encryptLine, decryptLine, createLineReplayGuard } from './crypto.js'
 
 /** 未绑定连接握手超时：防止半开连接长期占着 socket 与缓冲区（M1）。 */
 const HANDSHAKE_TIMEOUT_MS = 8000
@@ -109,6 +109,8 @@ export class LocalTcpTransport {
       socket.fedHandshakeTimer = timer
     }
     let buffer = ''
+    // 每连接独立抗重放窗口（M10）：新连接重放 helloCache 不应被误判；同一连接重复密文帧拒收。
+    const replayGuard = this.cryptoKey ? createLineReplayGuard(4096) : undefined
     socket.setEncoding('utf8')
     for (const hello of this.helloCache) socket.write(this.line(hello))
     socket.on('data', chunk => {
@@ -123,8 +125,12 @@ export class LocalTcpTransport {
         const line = buffer.slice(0, newline).trim()
         buffer = buffer.slice(newline + 1)
         if (line.length === 0) continue
-        // 配了 sharedSecret 就走严格模式：拒绝明文帧，防止绕过加密（M4）。
-        const plain = this.cryptoKey ? decryptLine(line, this.cryptoKey, true) : line
+        // 配了 sharedSecret 就拒绝明文与重复密文帧，防止绕过加密与重放（M4/M10）。
+        if (replayGuard?.seen(line)) {
+          this.audit?.record('cipher-replay', { reason: 'duplicate-ciphertext' })
+          continue
+        }
+        const plain = this.cryptoKey ? decryptLine(line, this.cryptoKey) : line
         if (plain === null) {
           this.audit?.record('cipher-reject', { reason: 'auth-failed' })
           continue // 密文认证失败：静默丢弃

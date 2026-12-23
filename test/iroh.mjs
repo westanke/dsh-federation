@@ -20,6 +20,7 @@ const TOKEN = 'iroh-e2e-secret'
 const stub = text => ({
   async create(id, options, meta) {
     return {
+      ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
       id, options, meta,
       followup(message) { this._message = message },
       async whenIdle() { await wait(20) },

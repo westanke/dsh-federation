@@ -73,7 +73,9 @@
         # 0.0.27 可靠性默认落盘（均在工作区 var/，禁写 /tmp；显式 'none' 才禁用）：
         # idempotencyDir 默认 var/federation-idem；invokeStoreDir 默认 var/federation-invoke；
         # resultStoreDir 默认 var/federation-results；会话续接索引 var/federation-sessions.json。
-        # allowGuardDegradation: false = 非 full 授权且内核 tools.restrict 缺席时 fail-closed。
+        # allowGuardDegradation: false = 内核 tools.restrict / tools.guard 均缺席时 fail-closed（含 full 授权）。
+        # fileAuthRequired: true = 入站 file-offer 必须过高危权限门禁；显式 false 才关闭。
+        fileAuthRequired: true
         # 房间消息持久化：留空=仅内存（重启丢）；填目录=JSONL 落盘可回放
         roomStoreDir: ''
         roomMaxLines: 2000       # 每房间最多保留消息数

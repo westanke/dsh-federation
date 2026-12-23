@@ -1,6 +1,6 @@
 /**
  * 端到端加密 e2e：direct TCP 两端配相同 sharedSecret，派活闭环正常；
- * 且线上字节是密文（FED1. 前缀），不是明文 JSON。错误密钥则握手失败。
+ * 且线上字节是密文（FED2. 前缀），不是明文 JSON。错误密钥则握手失败。
  * 用法：node test/encryption.mjs
  */
 import net from 'node:net'
@@ -14,6 +14,7 @@ const SECRET = 'shared-secret-xyz'
 const stub = text => ({
   async create(id, options, meta) {
     return {
+      ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
       id, options, meta,
       followup(m) { this._m = m },
       async whenIdle() { await wait(20) },
@@ -39,14 +40,14 @@ async function main() {
   const r = await a.invoke({ callId: 'enc-1', target: 'b', capability: 'agent', params: { prompt: 'hi' } }, e => { if (e?.kind === 'chunk') chunks.push(e.text) })
   results.dispatch = r.ok && r.result?.text === 'ENC-OK' && chunks.join('') === 'ENC-OK'
 
-  // 2) 线上字节是密文：直接连监听端口读一行，应含 FED1. 而不是 "t":"hello"
+  // 2) 线上字节是密文：直接连监听端口读一行，应含 FED2. 而不是 "t":"hello"
   const raw = await new Promise(res => {
     const s = net.connect(port, '127.0.0.1'); s.setEncoding('utf8')
     s.once('data', d => { s.destroy(); res(d) })
     s.once('error', () => res(''))
     setTimeout(() => { s.destroy(); res('') }, 2000)
   })
-  results.wireEncrypted = typeof raw === 'string' && raw.includes('FED1.') && !raw.includes('"t":"hello"')
+  results.wireEncrypted = typeof raw === 'string' && raw.includes('FED2.') && !raw.includes('"t":"hello"')
   await b.close(); await a.close()
 
   // 3) 错误密钥 → 握手失败（收不到 hello，peer 列表空）
