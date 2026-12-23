@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.0.33 未发布（2026-12-23）
+## 0.0.33 (2026-12-23)
 
-- **修 0.0.32 派活守卫探测自锁**（issue 本地留档 `调查报告/issue-本地留档-20261223-guard-probe-deadlock.md`，完整调查见工作区 `调查报告-联邦成员系统自检派活失败-20261223.md`、`调查报告-本机系统自检-20261223.md`）：0.0.32 启动期 `ctx.get('tools')` 探测 `restrict`/`guard`，但 cordis 宿主沙箱 `sandboxTools` 刻意只暴露 `register`/`schemas`/`get`，导致两端 hello 均不宣告 `dispatch-guard-v1`，而派活前置 `dispatchGuardMissing` 又拒绝未宣告的对端，形成双向自锁（两边同为 0.3.0-rc.3 + 0.0.32 仍无法派活，不是升级内核能解决）。改为由执行期 `agent.ctx.tools` 的 `installFedExecutionGuards` 强制把关：启动期乐观宣告 `dispatch-guard-v1`，首次派活实测装不上硬守卫时由 `onGuardState` 立即撤回能力位并 fail-closed；`/federation/peers` 的 `self.capabilities` 改走 `capabilitiesForGuard()` 与 hello 一致；诊断文案说明宿主沙箱仅供诊断、执行期以 `agent.ctx.tools` 为准。另修 `test/retry-inflight.mjs` 固定端口 44250 改用 `pickFreePort()`。保留硬守卫与 fail-closed、不改内核沙箱、无需开启 `allowGuardDegradation`；`test/dispatch-guard-diagnostics.mjs` 补 cordis 宿主沙箱运行时回归，`npm run check` EXIT=0（52 套 e2e + pack，113 处 PASS）。仅本地修改，未发版、未推送；双端须同步升级。
+- **修 0.0.32 派活守卫探测自锁**（issue 本地留档 `调查报告/issue-本地留档-20261223-guard-probe-deadlock.md`，完整调查见工作区 `调查报告-联邦成员系统自检派活失败-20261223.md`、`调查报告-本机系统自检-20261223.md`）：0.0.32 启动期 `ctx.get('tools')` 探测 `restrict`/`guard`，但 cordis 宿主沙箱 `sandboxTools` 刻意只暴露 `register`/`schemas`/`get`，导致两端 hello 均不宣告 `dispatch-guard-v1`，而派活前置 `dispatchGuardMissing` 又拒绝未宣告的对端，形成双向自锁（两边同为 0.3.0-rc.3 + 0.0.32 仍无法派活，不是升级内核能解决）。改为由执行期 `agent.ctx.tools` 的 `installFedExecutionGuards` 强制把关：启动期乐观宣告 `dispatch-guard-v1`，首次派活实测装不上硬守卫时由 `onGuardState` 立即撤回能力位并 fail-closed；`/federation/peers` 的 `self.capabilities` 改走 `capabilitiesForGuard()` 与 hello 一致；诊断文案说明宿主沙箱仅供诊断、执行期以 `agent.ctx.tools` 为准。另修 `test/retry-inflight.mjs` 固定端口 44250 改用 `pickFreePort()`。保留硬守卫与 fail-closed、不改内核沙箱、无需开启 `allowGuardDegradation`；`test/dispatch-guard-diagnostics.mjs` 补 cordis 宿主沙箱运行时回归，`npm run check` EXIT=0（52 套 e2e + pack，113 处 PASS）。随 0.0.33 发布并推送 Gitee/AtomGit；双端须同步升级。
 
 ## 0.0.32 (2026-12-23)
 
