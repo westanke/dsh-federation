@@ -22,7 +22,8 @@ const exec = read('host/executor.js')
 const index = read('index.js')
 assert.ok(exec.includes('export const FED_GUARD'), 'FED_GUARD 应由 executor 导出供 systemPrompt 复用')
 assert.ok(exec.includes('const messageText = FED_GUARD +'), 'executor 首条 user message 前缀仍应保留 FED_GUARD 兜底')
-assert.ok(index.includes("import { createAgentExecutor, FED_GUARD } from './host/executor.js'"), 'index 应 import 同一份 FED_GUARD')
+assert.ok(index.includes("from './host/executor.js'") && index.includes('FED_GUARD') && index.includes('getSessionVia'),
+  'index 应 import 同一份 FED_GUARD 与会话 via 注册表')
 assert.ok(index.includes("name: 'federation-exec-guard'"), '应注册 federation-exec-guard section')
 assert.ok(index.includes('isFederationDescendant(session?.id, session?.header, subagentParents)'),
   '两段 section 应复用工具层谱系守卫')

@@ -146,7 +146,8 @@ try {
       ctx: { tools: { restrict: ({ deny }) => denied.push(...deny) } },
     }, 'read-only')
     assert.equal(guard.installed, true)
-    assert.ok(denied.includes('run_code'), '作用域级硬守卫实际下发 run_code 禁用')
+    assert.ok(!denied.includes('run_code'), 'M6：restrict 不下发 PTC 保留名 run_code')
+    assert.ok(denied.includes('bash'), 'H2：作用域级硬守卫实际下发 bash 禁用')
     assert.deepEqual(deniedToolsFor('full'), deniedToolsFor('full'), 'full 授权禁单不变')
   }
   console.log('PASS H3 read-only 禁单覆盖通用代码执行与 profile-write')
@@ -322,19 +323,18 @@ try {
       !String(err.message).includes('SECRET-TICKET-ABCDEF') && err.message.includes('<redacted>'),
     'waitForLocalPort 异常文本必须经 redactTicket 脱敏')
 
-    // R2：profile-write 禁单包含通用代码执行，read-only 仍为其超集
+    // R2/H2：profile-write 禁单包含真实内核通用代码执行工具，read-only 仍为其超集
     const pw = deniedToolsFor('profile-write')
     const ro = deniedToolsFor('read-only')
-    for (const tool of ['run_code', 'cua_run_code', 'codebuddy_ask']) {
+    for (const tool of ['run_code', 'cua_run_code', 'codebuddy_ask', 'bash', 'pwsh', 'shell', 'exec', 'str_replace_editor']) {
       assert.ok(pw.includes(tool), `profile-write 必须禁用 ${tool}`)
       assert.ok(ro.includes(tool), `read-only 必须禁用 ${tool}`)
     }
 
-    // R3：via 上限对齐 64，REST 入口前置本机 peerId
+    // R3：via 上限对齐 64（真实 REST via 绑定由 test/context.mjs 断言）
     const idx = src('index.js')
     assert.ok(!idx.includes('slice(0, 16)'), 'index.js 不应再截断 via 到 16 跳')
-    assert.match(idx, /\[peerId, \.\.\.viaFromRest\.filter\(v => v !== peerId\)\]\.slice\(0, 64\)/,
-      'REST 入口必须以本机 peerId 为链首')
+    assert.match(idx, /getSessionVia\(headerSession \|\| sessionId\)/, 'REST 入口须从会话注册表取可信 via')
 
     // R4：已绑定 socket 的后续 hello 仍校验 token
     const events = []
@@ -405,6 +405,93 @@ try {
     assert.match(src('client.js'), /const safeRef =/, 'R11 客户端引用标签须做白名单转义')
   }
   console.log('PASS R1–R11 win10 复审残留修复')
+
+  // ── H1：未认证连接不发任何帧（含 authToken），认证后才回发服务端 hello ──
+  {
+    const events = []
+    const transport = new LocalTcpTransport({
+      peerId: 'H1S', authToken: 'h1-token', listenHost: '127.0.0.1', listenPort: 0,
+      audit: { record: (event, detail) => events.push({ event, ...detail }) },
+    })
+    await transport.start(() => {})
+    await transport.broadcast({ v: 1, t: 'hello', from: 'H1S', name: 'H1S' })
+    const probe = await new Promise(resolve => {
+      const s = net.connect(transport.boundPort, '127.0.0.1', () => {
+        let early = false
+        const earlyHandler = d => { early = true; s.destroy(); resolve({ early, data: d }) }
+        s.on('data', earlyHandler)
+        setTimeout(() => {
+          if (early) return
+          s.off('data', earlyHandler)
+          s.once('data', d => { s.destroy(); resolve({ early, data: d }) })
+          s.write(JSON.stringify({ v: 1, t: 'hello', from: 'GOOD', token: 'h1-token' }) + '\n')
+          setTimeout(() => { s.destroy(); resolve({ early, data: '' }) }, 1000)
+        }, 200)
+      })
+      s.on('error', () => resolve({ early: false, data: '' }))
+    })
+    await transport.close()
+    assert.equal(probe.early, false, 'H1：认证前不得向未绑定 socket 发任何帧（含 authToken）')
+    assert.match(String(probe.data), /"t":"hello"/, 'H1：带 token hello 校验通过后正常收到服务端 hello')
+    assert.ok(String(probe.data).includes('h1-token'), 'H1：token 仅在认证通过后下发')
+  }
+  console.log('PASS H1 认证前不泄露 authToken')
+
+  // ── H2/M6：restrict 复现真实内核保留名约束，且禁单覆盖真实工具名 ──
+  {
+    let restrictDeny
+    const guardCalls = []
+    const res = installFedExecutionGuards({
+      ctx: { tools: {
+        restrict: filter => {
+          if (filter.deny?.includes('run_code')) throw new Error('cannot name reserved PTC program entry "run_code"')
+          restrictDeny = filter.deny
+        },
+        guard: fn => guardCalls.push(fn),
+      } },
+    }, 'profile-write')
+    assert.equal(res.installed, true, 'M6：restrict 剔除 run_code 后仍可安装')
+    assert.ok(!restrictDeny.includes('run_code'), 'M6：restrict deny 不含 PTC 保留名 run_code')
+    assert.ok(restrictDeny.includes('bash') && restrictDeny.includes('pwsh'), 'H2：restrict 实际禁用 bash/pwsh')
+    assert.match(guardCalls[0]?.({ name: 'run_code' }) || '', /denied/, 'M6：guard 仍在执行期拦 run_code')
+  }
+  console.log('PASS H2/M6 真实内核禁单与 restrict 保留名')
+
+  // ── M4：显式 sha256 钉扎不匹配必须 fail-closed 且经 logger 透出 ──
+  {
+    const { writeFileSync } = await import('node:fs')
+    const { resolveIrohBinary } = await import('../host/iroh-tunnel.js')
+    const probeBin = path.join(TMP, 'fake-iroh-serve')
+    writeFileSync(probeBin, 'dummy')
+    const prev = process.env.IROH_SERVE_SHA256
+    process.env.IROH_SERVE_SHA256 = '0'.repeat(64)
+    const logs = []
+    try {
+      assert.throws(() => resolveIrohBinary(probeBin, msg => logs.push(msg)),
+        err => err?.code === 'IROH_SHA256_MISMATCH', 'M4：显式钉扎哈希不匹配必须 fail-closed')
+      assert.ok(logs.some(m => m.includes('sha256 不匹配')), 'M4：拒绝原因须经 logger 透出')
+    } finally {
+      if (prev === undefined) delete process.env.IROH_SERVE_SHA256
+      else process.env.IROH_SERVE_SHA256 = prev
+    }
+  }
+  console.log('PASS M4 sha256 钉扎 fail-closed')
+
+  // ── M5：既有 0o644 落盘文件权限收紧 ──
+  {
+    const { mkdirSync, chmodSync, writeFileSync, statSync } = await import('node:fs')
+    const { InvokeStore } = await import('../host/invoke-store.js')
+    const storeDir = path.join(TMP, 'invoke-perms')
+    mkdirSync(storeDir, { recursive: true, mode: 0o755 })
+    const legacy = path.join(storeDir, 'invoke.jsonl')
+    writeFileSync(legacy, '{}\n', { mode: 0o644 })
+    chmodSync(legacy, 0o644)
+    new InvokeStore({ dir: storeDir })
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(legacy).mode & 0o777, 0o600, 'M5：既有 0o644 文件收紧到 0o600')
+    }
+  }
+  console.log('PASS M5 既有落盘文件权限收紧')
 } finally {
   rmSync(TMP, { recursive: true, force: true })
 }

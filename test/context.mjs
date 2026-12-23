@@ -6,8 +6,9 @@
  */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { existsSync } from 'node:fs'
 import { apply } from '../index.js'
-import { createAgentExecutor, buildContextText, safeSessionId } from '../host/executor.js'
+import { createAgentExecutor, buildContextText, safeSessionId, rememberSessionVia } from '../host/executor.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -80,6 +81,7 @@ function makeCtx(traces, disposers = []) {
         traces.creates.push({ id, options, meta })
         return {
           id,
+          set federationVia(v) { traces.vias?.push(v) },
           // 真实内核 agent 带作用域级 tools.restrict，派活硬守卫据此安装（测试版全授权 fail-closed）。
           ctx: { tools: { restrict() {} }, systemPrompt: { section() {} } },
           followup(message) { traces.followups.push({ id, message }) },
@@ -137,11 +139,12 @@ async function testExecutor() {
 async function testRest() {
   // 两个真实 daemon 经 TCP 互联，A 主动拨 B。
   const tracesA = { creates: [], followups: [], routes: new Map() }
-  const tracesB = { creates: [], followups: [], routes: new Map() }
+  const tracesB = { creates: [], followups: [], routes: new Map(), vias: [] }
   const dispA = []; const dispB = []
   const ctxA = makeCtx(tracesA, dispA); const ctxB = makeCtx(tracesB, dispB)
   apply(ctxA, {
     peerId: 'A', name: 'A', listenPort: 39151, listenHost: '127.0.0.1', transportMode: 'direct', allowedPeers: ['B'],
+    resultStoreDir: 'none', // M5：禁用结果落盘，不得创建名为 none 的目录
   })
   apply(ctxB, {
     peerId: 'B', name: 'B', listenPort: 39152, listenHost: '127.0.0.1', transportMode: 'direct', allowedPeers: ['A'],
@@ -191,6 +194,27 @@ async function testRest() {
     assert.ok(done.contextChars > 0)
     assert.equal(lastCreateB().options.model, 'single-model')
     assert.equal(lastCreateB().id, 'fed-sess-rest')
+
+    // M3：REST 带 sessionId 时以本机会话注册表的可信 via 为准，不信任 body.via；
+    // fed- 会话头（body 或 header）fail-closed。
+    rememberSessionVia('sess-via-trusted', ['ORIGIN-X'])
+    const viaRes = await call(routesA, '/federation/invoke', {
+      target: 'B', sessionId: 'sess-via-trusted', params: { prompt: 'via' }, via: ['FORGED'],
+    })
+    assert.equal(viaRes.ok, true)
+    const trustedVia = tracesB.vias.at(-1) || []
+    assert.ok(trustedVia.includes('ORIGIN-X'), 'M3：REST 带 sessionId 时 via 取注册表可信链')
+    assert.ok(!trustedVia.includes('FORGED'), 'M3：不信任 body.via 伪造链')
+    const loopBody = await call(routesA, '/federation/invoke', {
+      target: 'B', sessionId: 'fed-loop', params: { prompt: 'bad' },
+    })
+    assert.equal(loopBody.code, 'dispatch-loop-guard', 'M3：fed- body.sessionId fail-closed')
+    const loopReq = mockReq('/federation/invoke', { target: 'B', params: { prompt: 'bad' } })
+    loopReq.headers = { 'x-dsh-session-id': 'fed-loop-header' }
+    const loopRes = mockRes()
+    await routesA.get('/federation/invoke')(loopReq, loopRes)
+    assert.equal(JSON.parse(loopRes.body).code, 'dispatch-loop-guard', 'M3：fed- header session fail-closed')
+    assert.equal(existsSync('none'), false, 'M5：resultStoreDir=none 不得创建名为 none 的目录')
 
     const diag = await call(routesA, '/federation/diagnostics')
     assert.ok(diag.checks.some(c =>

@@ -8,7 +8,7 @@
  * prompt/text 做上限截断，避免历史文件无限膨胀；完整结果由当次 invoke 响应给出。
  * 存储目录由调用方给（config.invokeStoreDir），留空则只内存、不落盘（与 RoomStore 口径一致）。
  */
-import { mkdirSync, appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, appendFileSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const FILE = 'invoke.jsonl'
@@ -26,7 +26,18 @@ export class InvokeStore {
     this.maxLines = Number(maxLines) || 1000
     this.logger = logger ?? (() => {})
     if (this.dir) {
-      try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }) }
+      try {
+        mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+        // M5：收紧升级前遗留的 0o644 目录/文件权限（Windows 上 chmod 有限，容错）。
+        try { chmodSync(this.dir, 0o700) } catch { /* 平台限制容错 */ }
+        for (const name of readdirSync(this.dir)) {
+          if (!name.endsWith('.jsonl') && !name.endsWith('.json')) continue
+          try {
+            const p = join(this.dir, name)
+            if (statSync(p).isFile()) chmodSync(p, 0o600)
+          } catch { /* 单文件容错 */ }
+        }
+      }
       catch (err) { this.logger(`[invoke-store] 建目录失败: ${err.message}`); this.dir = '' }
     }
   }

@@ -45,6 +45,24 @@ import { randomUUID } from 'node:crypto'
 
 const CAPABILITY = 'agent'
 
+/**
+ * M3：会话 → 可信 federationVia 链（有界 FIFO）。
+ * REST 管理面带 sessionId 时以本注册表为准，不信任调用方在 body.via 里伪造的链。
+ */
+const sessionViaRegistry = new Map()
+const SESSION_VIA_MAX = 512
+export function rememberSessionVia(sessionId, via) {
+  if (typeof sessionId !== 'string' || !sessionId || !Array.isArray(via) || !via.length) return
+  sessionViaRegistry.delete(sessionId)
+  sessionViaRegistry.set(sessionId, via.slice(0, 64))
+  if (sessionViaRegistry.size > SESSION_VIA_MAX) {
+    sessionViaRegistry.delete(sessionViaRegistry.keys().next().value)
+  }
+}
+export function getSessionVia(sessionId) {
+  return typeof sessionId === 'string' ? sessionViaRegistry.get(sessionId) : undefined
+}
+
 /** FedFailureCode 白名单（与 ws-federation 契约一致；未知错误收敛成 runtime-error）。 */
 const FAILURE_CODES = new Set([
   'runtime-error',
@@ -103,18 +121,19 @@ export const FED_SUPPRESSED_SECTIONS = [
 export const FED_PROFILE_WRITE_DENIED = [
   'plugin_manager', 'install_bundle', 'remove_bundle', 'set_version_exemption',
   'adb_app', 'adb_sh', 'adb_action', 'open_remote_access', 'open_tunnel_config',
-  // R2：通用代码执行可绕过上述禁单（装包/改全局配置/停宿主进程），必须同级禁止。
+  // R2/H2：真实内核注册的通用代码执行/写工具（bash/pwsh/shell/exec 等）必须同级禁止，
+  // 否则可借 shell 装包、改全局配置、停宿主进程或直调 REST 绕过 via 守卫。
   'run_code', 'cua_run_code', 'codebuddy_ask',
+  'bash', 'pwsh', 'shell', 'exec', 'str_replace_editor',
 ]
 /**
  * read-only 副作用授权下额外禁用的写类工具。
- * 安全加固：read-only 必须包含 profile-write 禁单，并补齐通用代码执行/外部代理写工具，
- * 避免黑名单漏项（run_code / cua_run_code / codebuddy_ask 等）绕过只读约束。
+ * 安全加固：read-only 必须包含 profile-write 禁单（含 bash/pwsh/run_code），
+ * 再补齐文件写工具，避免黑名单漏项绕过只读约束。
  */
 export const FED_READ_ONLY_DENIED = [
   ...FED_DENIED_TOOLS, ...FED_PROFILE_WRITE_DENIED,
-  'write', 'edit', 'apply_patch', 'bash', 'shell', 'exec',
-  'run_code', 'cua_run_code', 'codebuddy_ask',
+  'write', 'edit', 'apply_patch',
 ]
 export const ALLOWED_EFFECTS = ['read-only', 'profile-write', 'full']
 
@@ -144,23 +163,27 @@ export function installFedExecutionGuards(agent, allowedEffects, { allowGuardDeg
     }
   }
   const restrict = actx?.tools?.restrict
+  const guard = actx?.tools?.guard
+  const installGuard = () => {
+    if (typeof guard !== 'function') return false
+    try {
+      guard(exec => denySet.has(exec?.name) ? 'federation dispatch guard: tool denied by allowedEffects' : undefined)
+      return true
+    } catch { return false }
+  }
   if (typeof restrict === 'function') {
     try {
-      restrict({ deny })
+      // M6：内核 tools.restrict 禁止命名 PTC 保留入口 run_code（否则整次 restrict 抛错）；
+      // 从 restrict 禁单剔除，再叠加执行期 guard 用完整 deny 拦 run_code。
+      restrict({ deny: deny.filter(name => name !== 'run_code') })
+      installGuard()
       suppress()
       return { installed: true, degraded: false, reason: '' }
     } catch { /* restrict 不可用时继续尝试 guard 兜底 */ }
   }
-  const guard = actx?.tools?.guard
-  if (typeof guard === 'function') {
-    try {
-      guard(exec => denySet.has(exec?.name) ? 'federation dispatch guard: tool denied by allowedEffects' : undefined)
-      suppress()
-      return { installed: true, degraded: false, reason: 'tools.guard fallback' }
-    } catch (err) {
-      const reason = `tools.guard failed: ${err?.message || 'error'}`
-      return { installed: false, degraded: true, reason: allowGuardDegradation ? `${reason} (allowed)` : reason }
-    }
+  if (installGuard()) {
+    suppress()
+    return { installed: true, degraded: false, reason: 'tools.guard fallback' }
   }
   const reason = 'tools.restrict and tools.guard unavailable'
   return { installed: false, degraded: true, reason: allowGuardDegradation ? `${reason} (allowed)` : reason }
@@ -585,6 +608,7 @@ export function createAgentExecutor(ctx, options = {}) {
         // 避免第 17 跳起链首 origin 被挤掉导致回环漏检。
         via: Array.isArray(request.via) ? request.via.slice() : [],
       }
+      rememberSessionVia(state.sessionId, state.via)
       let lastOutcome = { ok: false, code: 'runtime-error' }
       try {
         for (let i = 0; i < candidates.length; i++) {

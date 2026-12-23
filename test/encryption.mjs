@@ -8,6 +8,8 @@ import { FederationDaemon } from '../host/daemon.js'
 import { LocalTcpTransport } from '../host/local-transport.js'
 import { createAgentExecutor } from '../host/executor.js'
 import { pickFreePort } from '../host/iroh-tunnel.js'
+import { deriveKey, encryptLine } from '../host/crypto.js'
+import { encodeFedEnvelope } from '../host/transport.js'
 
 const wait = ms => new Promise(r => setTimeout(r, ms))
 const SECRET = 'shared-secret-xyz'
@@ -40,14 +42,25 @@ async function main() {
   const r = await a.invoke({ callId: 'enc-1', target: 'b', capability: 'agent', params: { prompt: 'hi' } }, e => { if (e?.kind === 'chunk') chunks.push(e.text) })
   results.dispatch = r.ok && r.result?.text === 'ENC-OK' && chunks.join('') === 'ENC-OK'
 
-  // 2) 线上字节是密文：直接连监听端口读一行，应含 FED2. 而不是 "t":"hello"
+  // 2) H1：未认证连接不发任何帧（不泄露 authToken）；认证通过后线上字节为 FED2. 密文。
   const raw = await new Promise(res => {
     const s = net.connect(port, '127.0.0.1'); s.setEncoding('utf8')
-    s.once('data', d => { s.destroy(); res(d) })
-    s.once('error', () => res(''))
-    setTimeout(() => { s.destroy(); res('') }, 2000)
+    let earlyLeak = false
+    const earlyHandler = d => { earlyLeak = true; s.destroy(); res({ earlyLeak, data: d }) }
+    s.on('data', earlyHandler)
+    s.once('error', () => res({ earlyLeak, data: '' }))
+    setTimeout(() => {
+      if (earlyLeak) return
+      s.off('data', earlyHandler) // 认证阶段改由下方 once('data') 接收服务端回包
+      const key = deriveKey(SECRET)
+      const hello = encryptLine(encodeFedEnvelope({ v: 1, t: 'hello', from: 'b', name: 'probe', token: 'fed' }), key)
+      s.once('data', d => { s.destroy(); res({ earlyLeak, data: d }) })
+      s.write(hello + '\n')
+      setTimeout(() => { s.destroy(); res({ earlyLeak, data: '' }) }, 1500)
+    }, 150)
   })
-  results.wireEncrypted = typeof raw === 'string' && raw.includes('FED2.') && !raw.includes('"t":"hello"')
+  results.noPreAuthLeak = raw.earlyLeak === false
+  results.wireEncrypted = typeof raw.data === 'string' && raw.data.includes('FED2.') && !raw.data.includes('"t":"hello"')
   await b.close(); await a.close()
 
   // 3) 错误密钥 → 握手失败（收不到 hello，peer 列表空）

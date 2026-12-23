@@ -220,6 +220,8 @@ test/*.mjs               ← e2e（17 套）
 - `脱敏回归要测异常路径而非只测函数` — R1 曾只测 `redactTicket()` 本身，漏掉 `host/iroh-tunnel.js` 的 `waitForLocalPort` 第 160 行异常路径形成假绿；修复后必须直接触发该路径断言异常文本不含 ticket。回归 `test/security-hardening-20261223.mjs` R1。
 - `跨主机都要 authToken 且心跳重校验` — 非回环 direct 与 iroh/mesh 均须配 `authToken`；`LocalTcpTransport.resolveFrom` 对已绑定 socket 的后续 hello 仍要恒定时间校验，防止持有 ticket 者自报白名单 peerId；会合服务默认回环、禁静默开放模式、token 走 Header。回归 `test/security-hardening-20261223.mjs` R4/R6/R7。
 - `测试不固化宿主二进制路径` — 5 套 iroh 测试改用 `resolveIrohBinary()` 动态探测（显式路径校验失败降级自动探测，不崩溃），下载用例按 `process.platform` 选资产；`IROH_SERVE_BIN` 指向失效路径时全量回归仍可通过。回归 `test/iroh-download.mjs` + `test/iroh.mjs` / `mesh` / `reconnect` / `rendezvous` / `iroh-fullmesh`。
+- `认证前别发含 authToken 的 hello` — `LocalTcpTransport.accept` 原对任意入站连接无条件先发 `helloCache`（`outgoing()` 追加 token），持有 ticket/可达端口者不认证即拿到 token 并冒充任意 peerId（R4 失效）；必须客户端先发带 token hello、服务端校验绑定后才回发，`broadcast` 也只写已绑定 socket。回归 `test/encryption.mjs` + `test/security-hardening-20261223.mjs` H1。
+- `PTC run_code 不能进 tools.restrict` — 内核 `dsh-tools` 把 `run_code` 作为保留程序入口，`restrict({deny})` 含它即抛错导致整次守卫失败；必须从 restrict 禁单剔除并叠加 `tools.guard` 执行期硬拒，测试替身要复现该校验而非空实现。回归 `test/security-hardening-20261223.mjs` H2/M6。
 
 ---
 

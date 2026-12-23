@@ -32,7 +32,8 @@ export function resolveIrohBinary(configured, logger = () => {}) {
   const explicit = (typeof configured === 'string' && configured.trim())
     || process.env.IROH_SERVE_BIN?.trim() || ''
   if (explicit && !/[\x00-\x1f\x7f]/.test(explicit)) {
-    // R10：显式二进制做存在性/体积/可选 sha256 校验；不通过则降级自动探测，不崩溃（§1.3）。
+    // R10/M4：显式二进制做存在性/体积/可选 sha256 校验；
+    // 显式钉扎 IROH_SERVE_SHA256 不匹配时 fail-closed，绝不回落下载/PATH 二进制。
     try {
       const resolved = path.resolve(explicit)
       const st = statSync(resolved)
@@ -40,12 +41,22 @@ export function resolveIrohBinary(configured, logger = () => {}) {
         const expected = process.env.IROH_SERVE_SHA256?.trim().toLowerCase()
         if (expected && /^[0-9a-f]{64}$/.test(expected)) {
           const actual = createHash('sha256').update(readFileSync(resolved)).digest('hex')
-          if (actual !== expected) logger('iroh-serve 二进制 sha256 不匹配，拒绝使用')
-          else return resolved
-        } else return resolved
+          if (actual !== expected) {
+            const err = new Error(`iroh-serve 二进制 sha256 不匹配（期望 ${expected}，实际 ${actual}）`)
+            err.code = 'IROH_SHA256_MISMATCH'
+            throw err
+          }
+          return resolved
+        }
+        return resolved
       }
-    } catch { /* 显式路径不存在或不可读：降级自动探测 */ }
-    logger('显式 iroh-serve 路径校验失败，回落到自动探测')
+    } catch (err) {
+      if (err?.code === 'IROH_SHA256_MISMATCH') {
+        logger(err.message)
+        throw err
+      }
+      logger('显式 iroh-serve 路径校验失败，回落到自动探测')
+    }
   }
   const downloaded = binaryPathForPlatform(defaultDownloadDir(), process.platform, process.arch)
   if (downloaded && existsSync(downloaded)) return downloaded
@@ -79,8 +90,8 @@ function relayArgs(relayMode, relayUrl) {
 export class IrohTunnel {
   constructor(options) {
     this.role = options.role === 'dial' ? 'dial' : 'serve'
-    this.binary = resolveIrohBinary(options.binary)
     this.logger = options.logger ?? (() => {})
+    this.binary = resolveIrohBinary(options.binary, this.logger)
     this.ticket = typeof options.ticket === 'string' ? options.ticket.trim() : ''
     /** 异步 ticket 来源（如会合服务长轮询）；dial 端没有静态 ticket 时调用。 */
     this.ticketProvider = typeof options.ticketProvider === 'function' ? options.ticketProvider : undefined

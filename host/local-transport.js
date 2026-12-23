@@ -30,6 +30,8 @@ export class LocalTcpTransport {
     this.closed = false
     /** 缓存已广播过的 hello；新连接/重连时补发，避免握手帧丢失。 */
     this.helloCache = []
+    /** 本机 daemon 广播的 hello（含画像）；主动拨号时客户端先发它完成认证。 */
+    this.selfHello = undefined
     this.dialTarget = options.dialTo
     /** 端到端加密：给了 sharedSecret 就对 NDJSON 帧做 AES-GCM，否则明文。 */
     this.cryptoKey = typeof options.sharedSecret === 'string' && options.sharedSecret
@@ -73,6 +75,8 @@ export class LocalTcpTransport {
         })
         backoff = 250 // 连上后重置，避免偶发断连后越退越久
         this.accept(socket)
+        // H1：由拨号方先发带 token 的 hello；服务端校验通过后才回发服务端 hello。
+        if (this.selfHello) socket.write(this.line(this.selfHello))
         this.log(`connected to ${this.dialTarget.host}:${this.dialTarget.port}`)
         await new Promise(resolve => {
           const done = () => resolve()
@@ -116,7 +120,6 @@ export class LocalTcpTransport {
     // 每连接独立抗重放窗口（M10）：新连接重放 helloCache 不应被误判；同一连接重复密文帧拒收。
     const replayGuard = this.cryptoKey ? createLineReplayGuard(4096) : undefined
     socket.setEncoding('utf8')
-    for (const hello of this.helloCache) socket.write(this.line(hello))
     socket.on('data', chunk => {
       buffer += chunk
       if (buffer.length > FED_FRAME_MAX_BYTES * 4) {
@@ -201,6 +204,8 @@ export class LocalTcpTransport {
     clearTimeout(socket.fedHandshakeTimer)
     socket.fedHandshakeTimer = undefined
     this.log(`bound socket to peer ${claimed}`)
+    // H1：客户端带 token hello 校验通过后，才回发服务端 hello（此时发 token 安全）。
+    for (const hello of this.helloCache) socket.write(this.line(hello))
     return claimed
   }
 
@@ -211,9 +216,13 @@ export class LocalTcpTransport {
 
   async broadcast(envelope) {
     // 只保留最近一条 hello：心跳每次都广播，无界 push 会让重连时重放全部历史握手帧。
-    if (envelope.t === 'hello') this.helloCache = [envelope]
+    if (envelope.t === 'hello') {
+      this.helloCache = [envelope]
+      this.selfHello = envelope
+    }
     const line = this.line(envelope)
-    for (const socket of this.sockets) socket.write(line)
+    // H1：未绑定连接不得收到任何帧（含 authToken）；认证通过后由 resolveFrom 补发 helloCache。
+    for (const socket of this.sockets) if (socket.fedPeerId !== undefined) socket.write(line)
   }
 
   knownPeers() {

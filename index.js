@@ -20,7 +20,7 @@ import { MeshTransport, MeshManager } from './host/mesh-transport.js'
 import { RoomStore } from './host/room-store.js'
 import { InvokeStore } from './host/invoke-store.js'
 import { AuditLog } from './host/audit-log.js'
-import { createAgentExecutor, FED_GUARD } from './host/executor.js'
+import { createAgentExecutor, FED_GUARD, getSessionVia } from './host/executor.js'
 import { FED_DENIED_TOOLS } from './host/executor.js'
 import { isFederationDescendant } from './host/loop-guard.js'
 import { ADVERTISED_CAPABILITIES, checkDispatchFeatures, capabilitySupported } from './host/capabilities.js'
@@ -33,7 +33,7 @@ import {
   downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
 } from './host/iroh-download.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { randomUUID, createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -395,7 +395,7 @@ export function apply(ctx, config = {}) {
           gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source ? gitTokenLoaded.source.split(':')[0] : '' },
           gitOwner: { value: gitRv.owner || '', source: gitRv.ownerSource },
           gitRepo: { value: gitRepo, source: 'fixed' },
-          irohBinary: { value: resolveIrohBinary(irohBinary), source: irohBinary ? 'config' : 'auto' },
+          irohBinary: { value: resolveIrohBinary(irohBinary, msg => ctx.logger?.warn?.(msg)), source: irohBinary ? 'config' : 'auto' },
           irohTicket: { configured: !!irohTicket, source: irohTicket ? 'config' : (dialCanDiscover ? 'rendezvous' : '') },
           model: { provider: runtimeModel.provider || '宿主默认', model: runtimeModel.model || '宿主默认' },
         }
@@ -812,20 +812,36 @@ export function apply(ctx, config = {}) {
   const asyncResults = new Map()
   const ASYNC_RESULT_MAX = 200
   const RESULT_FILE_RE = /^[A-Za-z0-9_-]{1,128}$/ // callId 安全字符集，防路径注入
-  const resultDir = typeof config.resultStoreDir === 'string' && config.resultStoreDir.trim()
-    ? path.resolve(config.resultStoreDir.trim())
-    : path.resolve('var/federation-results')
+  // M5：'none' 与 invokeStoreDir 同口径禁用落盘，不再创建名为 none 的目录。
+  const configuredResultDir = typeof config.resultStoreDir === 'string' ? config.resultStoreDir.trim() : ''
+  const resultDir = configuredResultDir && configuredResultDir !== 'none'
+    ? path.resolve(configuredResultDir)
+    : ''
   const resultIndexPath = () => path.join(resultDir, 'index.json')
+  /** M5：收紧升级前遗留的 0o644 结果文件权限（Windows 容错）。 */
+  const tightenResultPerms = () => {
+    if (!resultDir) return
+    try {
+      chmodSync(resultDir, 0o700)
+      for (const name of readdirSync(resultDir)) {
+        if (!name.endsWith('.json')) continue
+        try { chmodSync(path.join(resultDir, name), 0o600) } catch { /* 单文件容错 */ }
+      }
+    } catch { /* 权限收紧失败不影响主流程 */ }
+  }
   const readResultIndex = () => {
+    if (!resultDir) return []
     try {
       const arr = JSON.parse(readFileSync(resultIndexPath(), 'utf8'))
       return Array.isArray(arr) ? arr : []
     } catch { return [] }
   }
   const updateResultIndex = row => {
+    if (!resultDir) return
     if (!RESULT_FILE_RE.test(row?.callId || '')) return
     try {
       mkdirSync(resultDir, { recursive: true, mode: 0o700 })
+      tightenResultPerms()
       const next = readResultIndex().filter(r => r?.callId !== row.callId)
       next.unshift({
         callId: row.callId, target: row.target || '', status: row.status || '',
@@ -838,6 +854,7 @@ export function apply(ctx, config = {}) {
     } catch { /* 索引失败不影响主流程 */ }
   }
   const loadResultByCallId = callId => {
+    if (!resultDir) return null
     if (!RESULT_FILE_RE.test(callId || '')) return null
     try { return JSON.parse(readFileSync(path.join(resultDir, `${callId}.json`), 'utf8')) }
     catch { return null }
@@ -850,10 +867,11 @@ export function apply(ctx, config = {}) {
     }
     asyncResults.set(callId, row)
     while (asyncResults.size > ASYNC_RESULT_MAX) asyncResults.delete(asyncResults.keys().next().value)
-    if (RESULT_FILE_RE.test(callId)) {
+    if (resultDir && RESULT_FILE_RE.test(callId)) {
       try {
         mkdirSync(resultDir, { recursive: true, mode: 0o700 })
-        // R9：prompt/结果可能含敏感内容，收紧文件权限（敏感部署另可设 resultStoreDir='none'）。
+        tightenResultPerms()
+        // R9/M5：prompt/结果可能含敏感内容，收紧文件权限（设 resultStoreDir='none' 禁用落盘）。
         writeFileSync(path.join(resultDir, `${callId}.json`), JSON.stringify(row, null, 2),
           { encoding: 'utf8', mode: 0o600 })
         updateResultIndex(row)
@@ -2049,10 +2067,13 @@ export function apply(ctx, config = {}) {
           const viaFromRest = Array.isArray(body.via)
             ? body.via.filter(v => typeof v === 'string' && v && v.length <= 128).slice(0, 64)
             : undefined
-          // 始终以本机 peerId 为链首，防止 REST 调用方重置 via 绕过跨节点环检测。
-          const via = viaFromRest && viaFromRest.length && peerId
-            ? [peerId, ...viaFromRest.filter(v => v !== peerId)].slice(0, 64)
-            : viaFromRest
+          // M3：带 session 标识时优先从本机会话注册表取可信 via，不信任 body.via；
+          // 其余情况始终以本机 peerId 为链首，防止 REST 调用方重置 via 绕过环检测。
+          const trustedVia = getSessionVia(headerSession || sessionId)
+          const chain = trustedVia?.length ? trustedVia : viaFromRest
+          const via = chain && chain.length && peerId
+            ? [peerId, ...chain.filter(v => v !== peerId)].slice(0, 64)
+            : chain
           const result = await invoke(target, capability, params, undefined, undefined, via)
           json(res, result.ok ? 200 : 400, result)
         } catch (err) {

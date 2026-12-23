@@ -204,4 +204,16 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 
 ### 0.0.29 复审残留 R1–R12 全量修复（2026-12-23 追加）
 
-按 win10 独立复审报告（工作区 `调查报告-dsh-federation-0.0.29安全复审-20261223.md`）修复 12 条待办：R1 `waitForLocalPort` 异常路径套 `redactTicket` 并补真实异常路径断言（消除只测函数本身的假绿）；R2 `FED_PROFILE_WRITE_DENIED` 纳入 `run_code`/`cua_run_code`/`codebuddy_ask`；R3 工具层 via 上限对齐 daemon `MAX_VIA_HOPS=64`，REST `/federation/invoke` 前置本机 peerId、校验 `x-dsh-session-id`；R4 非回环 direct 与 iroh/mesh 均强制 `authToken`，且已绑定 socket 的后续 hello 仍恒定时间校验 token；R5 CI `MIRROR_PAT` 改一次性 `git -c http.extraheader` 传凭据，不写 `.git/config`；R6/R7 会合服务默认回环绑定、禁静默开放模式、token 改 `timingSafeEqual` 与 Header 认证；R8 下载器只允许同 origin 重定向、REST 下载只回资产名与校验值；R9 同名文件改 `-2` 序号 + `wx` 不覆盖，结果/历史落盘目录 `0o700`、文件 `0o600`；R10 审计只记脱敏类别、`FED_DEBUG` 脱敏、显式 iroh 二进制校验与可选 `IROH_SERVE_SHA256`（失败降级自动探测）；R11 `client.js` 引用标签白名单转义；R12 5 套测试改 `resolveIrohBinary()` 动态探测 + 平台资产分支。`npm run check` 全绿（50 套 e2e + pack，99 处 PASS）；issue 本地留档 `调查报告/issue-本地留档-20261223-r1-r12.md`。
+按 win10 独立复审报告（工作区 `调查报告-dsh-federation-0.0.29安全复审-20261223.md`）修复 12 条待办：R1 `waitForLocalPort` 异常路径套 `redactTicket` 并补真实异常路径断言（消除只测函数本身的假绿）；R2 `FED_PROFILE_WRITE_DENIED` 纳入 `run_code`/`cua_run_code`/`codebuddy_ask`；R3 工具层 via 上限对齐 daemon `MAX_VIA_HOPS=64`，REST `/federation/invoke` 前置本机 peerId、校验 `x-dsh-session-id`；R4 非回环 direct 与 iroh/mesh 均强制 `authToken`，且已绑定 socket 的后续 hello 仍恒定时间校验 token；R5 CI `MIRROR_PAT` 改一次性 `git -c http.extraheader` 传凭据，不写 `.git/config`；R6/R7 会合服务默认回环绑定、禁静默开放模式、token 改 `timingSafeEqual` 与 Header 认证；R8 下载器只允许同 origin 重定向、REST 下载只回资产名与校验值；R9 同名文件改 `-2` 序号 + `wx` 不覆盖，结果/历史落盘目录 `0o700`、文件 `0o600`；R10 审计只记脱敏类别、`FED_DEBUG` 脱敏、显式 iroh 二进制校验与可选 `IROH_SERVE_SHA256`（后续 M4 起钉扎不匹配改为 fail-closed）；R11 `client.js` 引用标签白名单转义；R12 5 套测试改 `resolveIrohBinary()` 动态探测 + 平台资产分支。`npm run check` 全绿（50 套 e2e + pack，99 处 PASS）；issue 本地留档 `调查报告/issue-本地留档-20261223-r1-r12.md`。
+
+### 第三轮本地复审 H1/H2 与 M3–M6 修复（2026-12-23 追加）
+
+按工作区 `调查报告-dsh-federation本地安全复审-20261223.md` 修复（issue 本地留档 `调查报告/issue-本地留档-20261223-h1-m6.md`）：
+
+- **H1 认证前不泄露 authToken**：`LocalTcpTransport.accept` 不再向未绑定 socket 写 `helloCache`，`broadcast` 只写已绑定 socket；`broadcast(hello)` 缓存 `selfHello`，`maintainDial()` 连上后先发带 token 的 hello，`resolveFrom` 校验通过并绑定后才回发服务端 hello。握手顺序变化，双端须同步升级。
+- **H2 真实内核工具禁单**：`FED_PROFILE_WRITE_DENIED` 补 `bash`/`pwsh`/`shell`/`exec`/`str_replace_editor`，`FED_READ_ONLY_DENIED` 为其超集，堵住借 shell 装包/改全局配置/直调 REST 绕过。
+- **M3 REST 会话 via 绑定**：`host/executor.js` 维护有界 `sessionId → federationVia` 注册表（`rememberSessionVia`/`getSessionVia`）；REST `/federation/invoke` 带 `sessionId`/`x-dsh-session-id` 时优先取注册表可信链替换 `body.via`，`fed-` 前缀仍 fail-closed。
+- **M4 sha256 钉扎 fail-closed**：显式 `IROH_SERVE_SHA256` 不匹配直接抛 `IROH_SHA256_MISMATCH`（不回落下载/PATH）；`IrohTunnel` 与 config 诊断均传 logger 透出拒绝原因。
+- **M5 结果落盘禁用与权限**：`resultStoreDir='none'` 与 `invokeStoreDir` 同口径置空禁用；`InvokeStore` 与结果表初始化 `chmodSync` 收紧既有 `0o644` 文件为 `0o600`（Windows 容错）。
+- **M6 PTC 保留名兼容**：内核 `tools.restrict` 禁止命名 `run_code`，`installFedExecutionGuards` 从 restrict 禁单剔除该保留名并叠加执行期 `tools.guard`（完整 deny 集）双层硬守卫；测试替身复现真实保留名校验。
+- 回归：`test/security-hardening-20261223.mjs` 新增 H1/H2/M4/M5 真实运行时断言，`test/context.mjs` 新增 M3 REST 运行时断言与 `resultStoreDir='none'` 断言；`npm run check` 全绿（50 套 e2e + pack，102 处 PASS）。
