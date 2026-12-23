@@ -232,3 +232,9 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **装配口径**：`index.js` 先解析 `gitTokenLoaded`，在 `config.authToken` 留空时按会合后端从 `gitToken`（git）或 `rendezvousToken`（http）派生；两端共享同一私密会合 token 即自动一致，免手填。显式 `authToken` 仍优先，两者皆无仍 fail-closed。
 - **不回显明文**：`/federation/config` 与 `/federation/diagnostics` 只报 `authTokenSource` 类别（`config`/`derived:git`/`derived:rendezvous`/`none`）与布尔存在性，不回显源 token 或派生值；`FED2.` 帧格式与 H1 握手顺序不变。
 - 回归：`test/auth-token-derivation.mjs`；`npm run check` 全绿（52 套 e2e + pack）。issue 本地留档 `调查报告/issue-本地留档-私密会合token自动派生authToken-20261223.md`。
+
+### 0.0.33 派活守卫探测自锁修复（2026-12-23 追加）
+
+0.0.32 的 `index.js` 启动期用宿主 `ctx.get('tools')` 探测 `restrict`/`guard` 决定是否宣告 `dispatch-guard-v1`；但 cordis 宿主沙箱 `sandboxTools`（`dsh-cordis-host-runner/lib/index.js:630-639`）刻意只暴露 `register`/`schemas`/`get`，不暴露这两项（安全设计，防止插件绕过 `ToolsService.execute` 的身份/策略管线），故任何 0.3.0-rc.3 宿主插件都会判守卫缺席。执行期 `installFedExecutionGuards`（`host/executor.js:156`）实际使用 `agent.ctx.tools`（派活 agent 作用域，有 `restrict`/`guard`），本可在首次派活后经 `onGuardState` 动态补宣告能力位；但 `dispatchGuardMissing` 前置拒绝又挡住首次派活，形成双向自锁。
+
+修复：启动期不再以宿主沙箱探测否决能力位，0.0.32+ 乐观宣告 `dispatch-guard-v1`；首次派活由 `agent.ctx.tools` 强制执行硬守卫，`onGuardState` 实测 `installed!==true && !allowGuardDegradation` 时立即撤回能力位并 fail-closed；`/federation/peers` 的 `self.capabilities` 改走 `capabilitiesForGuard(dispatchGuardReady)` 与 hello 一致；诊断文案说明宿主沙箱仅供诊断、执行期以 `agent.ctx.tools` 为准。保留硬守卫与 fail-closed，无需开启 `allowGuardDegradation`，也不改内核沙箱。回归 `test/dispatch-guard-diagnostics.mjs` 新增 cordis 宿主沙箱运行时断言；`npm run check` EXIT=0（52 套 e2e + pack，113 处 PASS）。issue 本地留档 `调查报告/issue-本地留档-20261223-guard-probe-deadlock.md`。

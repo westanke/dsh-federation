@@ -670,9 +670,11 @@ export function apply(ctx, config = {}) {
     logger: msg => ctx.logger?.info?.(msg),
   })
   // 0.0.29：派活会话硬守卫状态常驻内存（auditLogDir 留空时诊断也不漏报），
-  // 并按内核 tools.restrict / tools.guard 探测结果动态宣告 dispatch-guard-v1。
-  // cordis 对未注入属性直接抛错（不能用 ctx.tools?. 可选链挡住 throw）；
-  // 用 ctx.get('tools') 安全取服务，缺席时保守判定无守卫，首次派活再以 agent.ctx.tools 复核。
+  // 并按执行期 agent.ctx.tools 的实测结果动态宣告 dispatch-guard-v1。
+  // cordis 宿主沙箱 sandboxTools 只暴露 register/schemas/get，刻意不暴露 restrict/guard；
+  // 因此启动期 ctx.get('tools') 探测仅供诊断，不得据此否决能力位（否则前置拒绝会挡住
+  // 首次派活、永远无法触发 onGuardState 修正，形成双向自锁）。0.0.32 先乐观宣告，
+  // 首次派活实测装不上硬守卫时由 onGuardState 立即撤回并 fail-closed。
   let kernelGuardTool = undefined
   try {
     kernelGuardTool = typeof ctx.get === 'function' ? ctx.get('tools') : ctx.tools
@@ -681,9 +683,8 @@ export function apply(ctx, config = {}) {
     restrict: typeof kernelGuardTool?.restrict === 'function',
     guard: typeof kernelGuardTool?.guard === 'function',
   }
-  const kernelGuardSupported = kernelGuardProbe.restrict && kernelGuardProbe.guard
   const allowGuardDegradation = config.allowGuardDegradation === true
-  let dispatchGuardReady = kernelGuardSupported || allowGuardDegradation
+  let dispatchGuardReady = true // 执行期 agent.ctx.tools 强制硬守卫，装不上即 fail-closed
   let guardState = { status: 'unknown', probe: kernelGuardProbe }
   let guardDegradedCount = 0
   const capabilitiesForGuard = ready => ready
@@ -693,7 +694,7 @@ export function apply(ctx, config = {}) {
   const onGuardState = state => {
     guardState = state
     if (state.degraded) guardDegradedCount += 1
-    const ready = state.installed === true || allowGuardDegradation
+    const ready = allowGuardDegradation || state.installed === true
     if (ready !== dispatchGuardReady) {
       dispatchGuardReady = ready
       daemon.updateAdvertisedCapabilities(capabilitiesForGuard(ready))
@@ -2000,7 +2001,7 @@ export function apply(ctx, config = {}) {
           peers: daemon.peers().map(teamMemberInfo),
           available: true,
           self: {
-            id: peerId, name, capabilities: ADVERTISED_CAPABILITIES,
+            id: peerId, name, capabilities: capabilitiesForGuard(dispatchGuardReady),
             env: collectEnvironment(envOptions()),
           },
           transport: {
@@ -2344,7 +2345,7 @@ export function apply(ctx, config = {}) {
         const guardDegraded = audit.read({ limit: 50, event: 'fed-guard-degraded' })
         const degradedCount = Math.max(guardDegradedCount, guardDegraded.length)
         const probe = guardState.probe || kernelGuardProbe
-        const probeText = `内核探测 restrict=${probe.restrict ? '有' : '无'} / guard=${probe.guard ? '有' : '无'}`
+        const probeText = `内核探测 restrict=${probe.restrict ? '有' : '无'} / guard=${probe.guard ? '有' : '无'}（宿主沙箱，仅供诊断；执行期以 agent.ctx.tools 为准）`
         if (guardState.degraded === true || degradedCount > 0) {
           const reason = guardState.reason || 'tools.restrict and tools.guard unavailable'
           add('dispatchGuard', 'warn',
@@ -2355,15 +2356,11 @@ export function apply(ctx, config = {}) {
         } else if (guardState.installed === true) {
           add('dispatchGuard', 'ok',
             `派活会话硬守卫已安装（${guardState.reason || 'tools.restrict'}；${probeText}）`)
-        } else if (!kernelGuardSupported && !allowGuardDegradation) {
-          add('dispatchGuard', 'warn',
-            `派活会话硬守卫不可用（尚未发生派活；${probeText}），入站派活将 fail-closed`,
-            '升级 DSH 内核以恢复硬守卫，或在设置面板开启 allowGuardDegradation（降低强制力）')
         } else {
           add('dispatchGuard', allowGuardDegradation ? 'warn' : 'ok',
             allowGuardDegradation
               ? `allowGuardDegradation=true：硬守卫缺席时降级为仅 prompt 约束（${probeText}）`
-              : `派活会话硬守卫默认 fail-closed（allowGuardDegradation=false，full 授权同样适用；${probeText}）`)
+              : `派活会话硬守卫由执行期 agent.ctx.tools 强制（${probeText}；首次派活实测失败即撤回 dispatch-guard-v1 并 fail-closed）`)
         }
         add('defaultModel', 'ok',
           `默认 provider=${runtimeModel.provider || '(宿主)'} model=${runtimeModel.model || '(宿主默认)'} effort=${runtimeModel.reasoningEffort || '(宿主)'}`)

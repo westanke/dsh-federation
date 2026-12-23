@@ -8,12 +8,14 @@
 import assert from 'node:assert/strict'
 import { FederationDaemon } from '../host/daemon.js'
 import { LocalTcpTransport } from '../host/local-transport.js'
+import { pickFreePort } from '../host/iroh-tunnel.js'
 
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
 async function main() {
-  const aT = new LocalTcpTransport({ peerId: 'A', listenPort: 44250, allowedPeers: ['B'] })
-  const bT = new LocalTcpTransport({ peerId: 'B', listenPort: 44251, allowedPeers: ['A'], dialTo: { host: '127.0.0.1', port: 44250 } })
+  const port = await pickFreePort() // 动态端口：避免与运行实例/其它测试 EADDRINUSE
+  const aT = new LocalTcpTransport({ peerId: 'A', listenPort: port, allowedPeers: ['B'] })
+  const bT = new LocalTcpTransport({ peerId: 'B', listenPort: 0, allowedPeers: ['A'], dialTo: { host: '127.0.0.1', port } })
   let runs = 0
   const b = new FederationDaemon({
     identity: { id: 'B', name: 'B', online: true }, transport: bT,

@@ -88,7 +88,9 @@ console.log('PASS hello 能力位装配与动态更新')
   assert.match(indexSrc, /const onGuardState = state =>/)
   assert.match(indexSrc, /dispatchGuardMissing\(peerCaps\)/)
   assert.match(indexSrc, /if \(guardState\.degraded === true \|\| degradedCount > 0\)/)
-  assert.match(indexSrc, /!kernelGuardSupported && !allowGuardDegradation/)
+  assert.match(indexSrc, /let dispatchGuardReady = true/)
+  assert.match(indexSrc, /const ready = allowGuardDegradation \|\| state\.installed === true/)
+  assert.match(indexSrc, /daemon\.updateAdvertisedCapabilities\(capabilitiesForGuard\(ready\)\)/)
   assert.match(src('../host/daemon.js'), /typeof result\.detail === 'string'/)
 }
 console.log('PASS 诊断与回执装配检查')
@@ -133,5 +135,49 @@ console.log('PASS 诊断与回执装配检查')
   for (const off of disposers) { try { await off?.() } catch { /* 忽略 */ } }
 }
 console.log('PASS cordis 未注入 tools 属性不崩溃且探测经 ctx.get 生效')
+
+// ── 6：cordis 宿主沙箱（只暴露 register/schemas/get）不得造成 dispatch-guard-v1 自锁 ──
+{
+  const routes = new Map()
+  const disposers = []
+  const sandboxCtx = {
+    get(name) {
+      if (name === 'tools') return { register() {}, schemas: () => [], get: () => undefined }
+      return undefined
+    },
+    get tools() { throw new Error('cannot get property "tools" without inject') },
+    logger: { info() {}, warn() {}, error() {} },
+    effect(h) { const off = h(); disposers.push(off); return off },
+    inject(_deps, h) {
+      const off = h({ systemPrompt: { section: () => () => {} }, tools: { register: () => () => {} } })
+      disposers.push(off)
+      return off
+    },
+    on() { return () => {} },
+    agentLoop: { async create(id) { return { id, followup() {}, async whenIdle() {} } } },
+    webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
+  }
+  apply(sandboxCtx, {
+    peerId: 'SANDBOX-PROBE', transportMode: 'direct', listenHost: '127.0.0.1', listenPort: 0,
+    auditLogDir: '', invokeStoreDir: 'none',
+  })
+  const call = async path => {
+    const req = Object.assign(new EventEmitter(), { url: path, method: 'GET' })
+    let body = ''
+    const res = { writeHead() {}, write(c) { body += c }, end(c) { if (c) body += c } }
+    process.nextTick(() => req.emit('end'))
+    await routes.get(path)(req, res)
+    return JSON.parse(body)
+  }
+  const peers = await call('/federation/peers')
+  assert.ok(peers.self.capabilities.includes(DISPATCH_GUARD_CAPABILITY),
+    '宿主沙箱不暴露 restrict/guard 时仍宣告 dispatch-guard-v1，不形成双向自锁')
+  const diag = await call('/federation/diagnostics')
+  const guard = diag.checks.find(c => c.name === 'dispatchGuard')
+  assert.equal(guard.level, 'ok', '诊断不误报守卫不可用')
+  assert.match(guard.message, /agent\.ctx\.tools/, '诊断说明执行期守卫来源')
+  for (const off of disposers) { try { await off?.() } catch { /* 忽略 */ } }
+}
+console.log('PASS cordis 宿主沙箱下 dispatch-guard-v1 不自锁')
 
 console.log('dispatch-guard-diagnostics: all assertions passed')
