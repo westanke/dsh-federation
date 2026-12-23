@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.31 (2026-12-23)
+
+- **从私密会合仓 token 自动派生联邦 authToken，免手填**（issue 本地留档 `调查报告/issue-本地留档-私密会合token自动派生authToken-20261223.md`）：`host/crypto.js` 新增 `deriveAuthToken(sourceToken, scope)`（HKDF-SHA256 + 固定 salt + `dsh-federation-frame-auth-v1|<scope>` info，输出 64 hex，单向且按会合域隔离）；`index.js` 在 `gitTokenLoaded` 解析后，若未显式填 `authToken`，按会合后端从 `gitToken` 或 `rendezvousToken` 派生，两端共享同一私密会合 token 即自动一致，无需用户手填或修改配置。显式 `authToken` 仍优先，无私密仓 token 时保持 fail-closed；`/federation/config` 与 `/federation/diagnostics` 只报 `authTokenSource` 类别（`config`/`derived:git`/`derived:rendezvous`/`none`），不回显明文，面板文案同步说明自动派生。不改 `FED2.` 帧格式与 H1 握手顺序。新增 `test/auth-token-derivation.mjs`；`npm run check` 全绿（52 套 e2e + pack）。随 0.0.31 发布并推送 Gitee/AtomGit；双端须同步升级。
+
 ## 0.0.30 (2026-12-23)
 
 - **派活硬守卫诊断漏报与能力位前置协商**（issue 本地留档 `调查报告/issue-本地留档-派活守卫诊断与能力协商-20261223.md`）：①`host/executor.js` 的 `installFedExecutionGuards` 返回 `probe`（`restrict`/`guard` 探测布尔），`createAgentExecutor` 新增 `onGuardState` 回调，fail-closed 回执附 `detail` 说明缺席原因与修复路径；`host/daemon.js` 的 `invoke-done` 失败分支透传 `detail`。②`index.js` 的 `/federation/diagnostics` 改读常驻内存守卫状态并打印 `reason` 与内核探测结果，`auditLogDir` 留空时不再假 `ok`；启动期无损探测 `ctx.tools.restrict`/`guard`（只探类型、不调用），首次派活以 `agent.ctx.tools` 复核。③`host/capabilities.js` 新增只增能力位 `dispatch-guard-v1`，`host/daemon.js` 支持按探测结果装配并动态重播 hello；派活前 `dispatchGuardMissing` 前置拒绝 `unsupported-capability` 并给出升级内核或显式开启 `allowGuardDegradation` 的指引。M9 默认 fail-closed 与 `allowGuardDegradation` 语义不变。新增 `test/dispatch-guard-diagnostics.mjs`、更新 `test/capabilities.mjs` 与 `test/team-management.mjs` 替身；`npm run check` 全绿（51 套 e2e + pack）。随 0.0.30 发布并推送 Gitee/AtomGit；双端须同步升级。

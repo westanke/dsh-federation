@@ -225,3 +225,10 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **诊断不依赖审计落盘**：`installFedExecutionGuards` 返回 `probe: { restrict, guard }`，`createAgentExecutor` 新增 `onGuardState` 同步上报内存状态；`/federation/diagnostics` 的 `dispatchGuard` 读内存状态并合并审计历史，打印 `reason` 与内核探测结果，`auditLogDir` 留空时不再报假 `ok`。
 - **失败回执只增 `detail`**：M9 fail-closed 的 `capability-forbidden` 回执附 `detail`（缺席原因 + 修复指引），经 `invoke-done` 失败帧透传（≤400 字）；默认 fail-closed 与 `allowGuardDegradation` 语义不变。
 - 回归：`test/dispatch-guard-diagnostics.mjs` + `test/capabilities.mjs` + `test/team-management.mjs`；`npm run check` 全绿（51 套 e2e + pack）。issue 本地留档 `调查报告/issue-本地留档-派活守卫诊断与能力协商-20261223.md`。
+
+### 私密会合仓 token 自动派生 authToken（0.0.31 追加，2026-12-23）
+
+- **单向确定性派生**：`host/crypto.js` 的 `deriveAuthToken(sourceToken, scope)` 用 HKDF-SHA256 + 固定 salt + `dsh-federation-frame-auth-v1|<scope>` info，输出 64 hex；同源同 scope 两端一致，单向不可反推 `gitToken`，scope 按 `git:<platform>:<repo>` 或 `rendezvous:<network|url>` 隔离。
+- **装配口径**：`index.js` 先解析 `gitTokenLoaded`，在 `config.authToken` 留空时按会合后端从 `gitToken`（git）或 `rendezvousToken`（http）派生；两端共享同一私密会合 token 即自动一致，免手填。显式 `authToken` 仍优先，两者皆无仍 fail-closed。
+- **不回显明文**：`/federation/config` 与 `/federation/diagnostics` 只报 `authTokenSource` 类别（`config`/`derived:git`/`derived:rendezvous`/`none`）与布尔存在性，不回显源 token 或派生值；`FED2.` 帧格式与 H1 握手顺序不变。
+- 回归：`test/auth-token-derivation.mjs`；`npm run check` 全绿（52 套 e2e + pack）。issue 本地留档 `调查报告/issue-本地留档-私密会合token自动派生authToken-20261223.md`。

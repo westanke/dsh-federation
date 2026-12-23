@@ -28,6 +28,7 @@ import {
   checkDispatchFeatures, capabilitySupported, dispatchGuardMissing,
 } from './host/capabilities.js'
 import { createTargetQueue } from './host/target-queue.js'
+import { deriveAuthToken } from './host/crypto.js'
 import { PERMISSION_MODES, normalizeMode } from './host/permission.js'
 import { FileTransferService, FILE_MAX_BYTES, FILE_CHUNK_BYTES } from './host/file-transfer.js'
 import { resolveIrohBinary } from './host/iroh-tunnel.js'
@@ -205,7 +206,7 @@ export function apply(ctx, config = {}) {
   // 会切到 iroh，二进制缺失时由面板保存流程自动下载（见 client.js saveConfig）。
   const mode = config.transportMode === 'direct' ? 'direct'
     : config.transportMode === 'mesh' ? 'mesh' : 'iroh'
-  const authToken = typeof config.authToken === 'string' ? config.authToken : ''
+  const explicitAuthToken = typeof config.authToken === 'string' ? config.authToken.trim() : ''
   const listenHost = typeof config.listenHost === 'string' && config.listenHost ? config.listenHost : '127.0.0.1'
   const irohRole = config.irohRole === 'dial' ? 'dial' : 'serve'
   const irohTicket = typeof config.irohTicket === 'string' ? config.irohTicket.trim() : ''
@@ -234,6 +235,18 @@ export function apply(ctx, config = {}) {
     platform: gitPlatform, env: process.env, tokenFile: gitTokenFile,
     explicitToken: config.gitToken,
   })
+  // 0.0.31：未显式填 authToken 时，从私密会合仓 token 单向派生（HKDF-SHA256 + scope 隔离），
+  // 两端共享同一私密会合 token 即自动一致，免手填且不反推 gitToken；显式配置仍优先。
+  // 派生值只进帧握手，不回写配置、不打印、不进诊断明文。
+  let authToken = explicitAuthToken
+  let authTokenSource = explicitAuthToken ? 'config' : 'none'
+  if (!authToken && rendezvousBackend === 'git' && gitTokenLoaded.token) {
+    authToken = deriveAuthToken(gitTokenLoaded.token, `git:${gitPlatform}:${gitRepo}`)
+    authTokenSource = 'derived:git'
+  } else if (!authToken && rendezvousBackend === 'http' && rendezvousToken) {
+    authToken = deriveAuthToken(rendezvousToken, `rendezvous:${rendezvousNetwork || rendezvousUrl}`)
+    authTokenSource = 'derived:rendezvous'
+  }
   const gitPollMs = Number(config.gitPollMs) || 30000
   const gitHeartbeatMs = Number(config.gitHeartbeatMs) || 120000
   const gitTtlMs = Number(config.gitTtlMs) || 300000
@@ -394,6 +407,7 @@ export function apply(ctx, config = {}) {
         const auto = {
           hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
           cwdSource: { value: configuredCwd || hostDefaultCwd, source: configuredCwd ? 'config' : 'host-default' },
+          authTokenSource: { value: authTokenSource, source: authTokenSource },
           // 只回凭据来源类别，不回显 token 文件路径（低危隐私收敛）。
           gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source ? gitTokenLoaded.source.split(':')[0] : '' },
           gitOwner: { value: gitRv.owner || '', source: gitRv.ownerSource },
@@ -558,7 +572,7 @@ export function apply(ctx, config = {}) {
           ...(needsAuthToken ? [{
             name: 'authToken', level: 'error',
             message: '跨主机模式未设 authToken，daemon 已拒绝启动',
-            fix: '配置 authToken（非回环 direct / iroh / mesh 均要求身份绑定）',
+            fix: '配置 authToken 或 gitToken/rendezvousToken（非回环 direct / iroh / mesh 均要求身份绑定）',
           }] : []),
           { name: 'daemon', level: 'error', message: 'daemon 未启用', fix: '检查 peerId/listenHost/authToken 后重载插件' },
         ]
@@ -2300,10 +2314,10 @@ export function apply(ctx, config = {}) {
         add('transport', 'ok', `transportMode=${mode}${fullMesh ? ':mesh(全互联)' : (mode === 'iroh' ? `:${irohRole}` : '')}`)
         if (authRequired) {
           add('authToken', authToken ? 'ok' : 'error',
-            authToken ? '跨主机模式已设 authToken' : '跨主机模式未设 authToken，daemon 已拒绝启动',
-            '配置 authToken（非回环 direct / iroh / mesh 均要求身份绑定）')
+            authToken ? `跨主机模式已设 authToken（来源 ${authTokenSource}）` : '跨主机模式未设 authToken，daemon 已拒绝启动',
+            '配置 authToken 或 gitToken/rendezvousToken（非回环 direct / iroh / mesh 均要求身份绑定）')
         } else {
-          add('authToken', 'ok', authToken ? '已配置 authToken' : '回环监听，无需 authToken')
+          add('authToken', 'ok', authToken ? `已配置 authToken（来源 ${authTokenSource}）` : '回环监听，无需 authToken')
         }
         if (config.sharedSecret && mode !== 'direct') {
           add('sharedSecret', 'warn', 'sharedSecret 只对 direct 生效；iroh/mesh 隧道已自带加密')

@@ -12,10 +12,23 @@ const HKDF_INFO = 'dsh-federation-line-v2'
 const SALT_BYTES = 16
 const IV_BYTES = 12
 const TAG_BYTES = 16
+const AUTH_SALT = Buffer.from('dsh-federation-frame-auth-salt-v1', 'utf8')
 
 /** 慢哈希派生主密钥（scrypt，抗离线爆破，替代原单次 SHA-256）。 */
 export function deriveKey(secret) {
   return scryptSync(String(secret ?? ''), MASTER_SALT, 32) // 32 bytes
+}
+
+/**
+ * 从私密会合仓 token 单向派生联邦帧 authToken（0.0.31）：
+ * 确定性、两端共享同一会合 token 即自动一致，且联邦 peer 无法由派生值反推 gitToken。
+ * scope 隔离不同会合域；空输入返回空串，装配层仍按 fail-closed 拒启。
+ */
+export function deriveAuthToken(sourceToken, scope = '') {
+  if (typeof sourceToken !== 'string' || !sourceToken.trim()) return ''
+  const ikm = Buffer.from(sourceToken.trim(), 'utf8')
+  const info = Buffer.from(`dsh-federation-frame-auth-v1|${scope}`, 'utf8')
+  return Buffer.from(hkdfSync('sha256', ikm, AUTH_SALT, info, 32)).toString('hex')
 }
 
 /** 每帧随机 salt 经 HKDF 派生独立帧密钥：相同明文也不会产生相同密文。 */
