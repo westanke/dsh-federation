@@ -119,3 +119,15 @@ Three post-release fixes: (1) `normalizeDispatcherClock` normalizes peer settlem
 - **Background session resume fix**: `wait:false` successful settlement now calls `rememberSession`, making 0.0.27 auto-resume work for background dispatches.
 - **Generic local bootstrap (E)**: `bootstrapLocalEnvironment()` probes runtimes and execution entry points by `process.platform`, caches to local `var/federation-env.json`, and injects a hint after `FED_GUARD` into `fed-` sessions; `hello` only reports boolean `bootstrapReady`, never paths. No hardcoded hostnames, drive letters, install directories or ports (constitution §1.3).
 - Regression: `test/dispatch-progress.mjs` + `test/capabilities.mjs` + `test/loop-chain.mjs` (dynamic ports).
+
+### Security audit hardening (0.0.28 addendum, 2026-12-23)
+
+Frame names and existing fields are unchanged; only ownership and refusal semantics are tightened, preserving functionality and backward compatibility.
+
+- **Inbound frame ownership (H1)**: `settledByCallId` and `IdempotencyStore` record the owning peer. `invoke-reconcile` / `invoke-status` / `invoke-cancel` only answer or act on the requester's own settlements and in-flight tasks. Cross-peer reconcile returns `ok:false` with fixed code `capability-forbidden` (`invoke-reconcile-resp` forwards `ok`/`code`); cross-peer cancel writes audit `invoke-cancel-denied` and is ignored.
+- **Peer-scoped idempotency keys (H2)**: inbound `idempotencyKey || callId` becomes `sha256(from + \0 + clean)` (64 hex, satisfies `KEY_RE`), so peers can no longer replay or preempt each other's keys; same-peer replay semantics are unchanged.
+- **Read-only deny list (H3)**: `FED_READ_ONLY_DENIED` now includes `FED_PROFILE_WRITE_DENIED` plus `run_code` / `cua_run_code` / `codebuddy_ask` (`read-only ⊇ profile-write ⊇ FED_DENIED_TOOLS`).
+- **Transport and execution (M1/M2/M6/M7/M8)**: direct non-loopback listen without `authToken` does not start the daemon (management route `/federation/diagnostics` stays reachable with `authToken: error`); hello token comparison uses SHA-256 + `timingSafeEqual`, unbound sockets time out after 8s; `via` is no longer truncated in the executor (daemon `MAX_VIA_HOPS=64`, longer chains rejected); hello env and member notes are sanitized to safe single-line tokens; iroh ticket is redacted from logs/exceptions; `MeshManager` receives `blockedPeers`.
+- **Low-risk**: config diagnostics returns only the gitToken source category; file-send allowlist checks `realpath`; `loop-guard` hop cap aligned to 64; CI asset names validated with `basename`.
+- **Kept for compatibility**: `sharedSecret` derivation and `fileAuthRequired` default unchanged; `invoke-results-query` still returns body-free settlement indexes required by the cross-node task board.
+- Regression: `test/security-hardening-20261223.mjs` + `test/reliability-fixes.mjs`; `npm run check` green.

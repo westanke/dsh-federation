@@ -78,9 +78,11 @@ try {
     const settled = settledA.find(s => s.callId === 'call-reload')
     assert.equal(settled?.result?.code, 'reload-interrupted', '在途中断结算写 onSettled 钩子')
     await b.close('reload-interrupted')
-    const replay = b.idem.check('call-reload')
-    assert.equal(replay?.code, 'reload-interrupted', '入站幂等表落 reload-interrupted，对端重放可查')
+    const scopedKey = [...b.idem.records.keys()].find(k => b.idem.ownerOf(k) === 'A')
+    const replay = scopedKey ? b.idem.check(scopedKey, 'A') : null
+    assert.equal(replay?.code, 'reload-interrupted', '入站幂等表按来源 peer 命名空间落 reload-interrupted，对端重放可查')
     assert.equal(replay?.reloadInterrupted, true)
+    assert.equal(scopedKey ? b.idem.check(scopedKey, 'C') : null, null, '跨 peer 不可查到 A 的结算')
   }
   console.log('PASS #1 HMR/卸载在途收尾：明确失败码 + 结果表钩子 + 入站幂等落盘')
 

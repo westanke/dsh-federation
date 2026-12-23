@@ -18,7 +18,8 @@ const FED_PREFIX = /^fed-/i
 export function isFederationDescendant(sessionId, header, parents) {
   if (typeof sessionId !== 'string' || !sessionId) return true // fail-closed
   let cur = sessionId
-  for (let i = 0; i < 16 && cur; i++) {
+  // 与 daemon MAX_VIA_HOPS=64 对齐，避免长链派活被误判为「非联邦后代」。
+  for (let i = 0; i < 64 && cur; i++) {
     if (FED_PREFIX.test(cur)) return true
     cur = parents?.get(cur)
   }

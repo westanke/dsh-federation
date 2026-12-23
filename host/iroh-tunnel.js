@@ -21,6 +21,10 @@ export function extractTicket(text) {
   return ticket.length > 8 ? ticket : null
 }
 
+/** 安全加固：ticket 属凭据，不得进入日志或异常文本（M7）。 */
+export const redactTicket = text => String(text)
+  .replace(/(TICKET=|\s--ticket\s+)([^\s"']+)/gi, '$1<redacted>')
+
 /** 二进制解析：显式 config > IROH_SERVE_BIN > 面板下载的二进制 > PATH 上的 iroh-serve。 */
 export function resolveIrohBinary(configured) {
   if (typeof configured === 'string' && configured.trim()) return configured.trim()
@@ -99,7 +103,7 @@ export class IrohTunnel {
   }
 
   spawn(args) {
-    this.log(`spawn ${this.binary} ${args.join(' ')}`)
+    this.log(`spawn ${redactTicket(this.binary)} ${redactTicket(args.join(' '))}`)
     const child = spawn(this.binary, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = child
     const collect = buf => {
@@ -120,13 +124,13 @@ export class IrohTunnel {
       this.log(`iroh-serve exited (code=${code ?? '?'}, signal=${signal ?? '?'})`)
       this.onExit?.({ code, signal })
     })
-    child.on('error', err => { this.log(`iroh-serve error: ${err.message}`) })
+    child.on('error', err => { this.log(`iroh-serve error: ${redactTicket(err.message)}`) })
   }
 
   async waitForTicket() {
     const deadline = Date.now() + this.timeoutMs
     while (Date.now() < deadline && !this.ticket) {
-      if (!this.child) throw new Error(`iroh-serve 提前退出：${this.output.slice(-300)}`)
+      if (!this.child) throw new Error(`iroh-serve 提前退出：${redactTicket(this.output.slice(-300))}`)
       await new Promise(resolve => setTimeout(resolve, 100))
     }
     if (!this.ticket) throw new Error(`等待 TICKET 超时（${this.timeoutMs}ms）`)
@@ -136,7 +140,7 @@ export class IrohTunnel {
   async waitForLocalPort() {
     const deadline = Date.now() + this.timeoutMs
     while (Date.now() < deadline) {
-      if (!this.child) throw new Error(`iroh-serve 提前退出：${this.output.slice(-300)}`)
+      if (!this.child) throw new Error(`iroh-serve 提前退出：${redactTicket(this.output.slice(-300))}`)
       try {
         const socket = net.connect(this.listenPort, '127.0.0.1')
         await new Promise((resolve, reject) => {

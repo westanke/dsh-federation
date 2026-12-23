@@ -99,15 +99,20 @@ export const FED_DENIED_TOOLS = [
 export const FED_SUPPRESSED_SECTIONS = [
   'tool:goal', 'tool:schedule', 'tool:workflow', 'tool:ralph', 'tool:subagent', 'team:policy',
 ]
-/** read-only 副作用授权下额外禁用的写类工具（0.0.26，按帧收紧工具作用域）。 */
-export const FED_READ_ONLY_DENIED = [
-  'write', 'edit', 'apply_patch', 'bash', 'shell', 'exec',
-  'schedule_create', 'schedule_edit', 'workflow', 'subagent', 'subagent_fork',
-]
 /** profile-write 额外禁用的越界工具（0.0.27）：禁装包/禁改全局配置/禁停宿主进程。 */
 export const FED_PROFILE_WRITE_DENIED = [
   'plugin_manager', 'install_bundle', 'remove_bundle', 'set_version_exemption',
   'adb_app', 'adb_sh', 'adb_action', 'open_remote_access', 'open_tunnel_config',
+]
+/**
+ * read-only 副作用授权下额外禁用的写类工具。
+ * 安全加固：read-only 必须包含 profile-write 禁单，并补齐通用代码执行/外部代理写工具，
+ * 避免黑名单漏项（run_code / cua_run_code / codebuddy_ask 等）绕过只读约束。
+ */
+export const FED_READ_ONLY_DENIED = [
+  ...FED_DENIED_TOOLS, ...FED_PROFILE_WRITE_DENIED,
+  'write', 'edit', 'apply_patch', 'bash', 'shell', 'exec',
+  'run_code', 'cua_run_code', 'codebuddy_ask',
 ]
 export const ALLOWED_EFFECTS = ['read-only', 'profile-write', 'full']
 
@@ -566,7 +571,9 @@ export function createAgentExecutor(ctx, options = {}) {
         goalsSvc: null,
         // 跨节点环检测链：daemon 已把本机 peerId 追加进 via，工具层读 agent.federationVia
         // 续传，任何二次转派（含子 agent）都带链；老内核 agent 对象不可写时只降级。
-        via: Array.isArray(request.via) ? request.via.slice(0, 16) : [],
+        // 安全加固：daemon 已限制 MAX_VIA_HOPS=64 且超长直接拒帧，执行层不再截断，
+        // 避免第 17 跳起链首 origin 被挤掉导致回环漏检。
+        via: Array.isArray(request.via) ? request.via.slice() : [],
       }
       let lastOutcome = { ok: false, code: 'runtime-error' }
       try {

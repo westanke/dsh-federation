@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28 安全加固（2026-12-23，未发布）
+
+- **按双端安全审查报告加固，不影响功能完整**（issue 本地留档 `调查报告/issue-本地留档-20261223.md`）：①**H1 入站帧归属**：`settledByCallId`/`IdempotencyStore` 记归属 peer，`invoke-reconcile`/`invoke-status`/`invoke-cancel` 按归属执法，跨 peer 核对回 `ok:false` + `capability-forbidden`，取消写审计 `invoke-cancel-denied`；②**H2 幂等键命名空间**：`sha256(from + \0 + clean)` 杜绝跨 peer 重放/抢占；③**H3 read-only 禁单**：包含 `FED_PROFILE_WRITE_DENIED` 并补 `run_code`/`cua_run_code`/`codebuddy_ask`；④**中低危**：direct 非回环缺 authToken 拒启（诊断路由仍可达并报 error）、token 恒定时间比较与 8s 握手超时、via 不截断、hello 画像净化、iroh ticket 脱敏、MeshManager 透传 `blockedPeers`、config 不回 token 文件路径、文件发送 realpath 校验、loop-guard 64 跳、CI 资产名 basename 校验。保留 `sharedSecret` 派生与 `fileAuthRequired` 默认值确保互通。新增 `test/security-hardening-20261223.mjs` 并更新 `test/reliability-fixes.mjs`；`npm run check` 全绿（50 套 e2e + pack）。仅本地修改，未发版、未推送。
+
 ## 0.0.28 (2026-12-23)
 
 - **超时透传、进度可见与运行期续时、通用本机自举**（2026-12-23 联邦实测与双方报告合并方案，issue 本地留档 `调查报告/issue-本地留档-联邦超时进度与自举改造-20261223.md`）：①**B 单次超时透传**：`invoke` 帧发/收 `timeoutMs` 并传给对端 `executor.run` 的可重置 `deadline`，解决「本地 300s、对端仍 90s」误判；②**D1 进度可见**：`taskProgress`/`statusSnapshot`/`invoke-status-resp` 增 `chunkCount`/`lastEventAt`/`deadlineMs`/`remainingMs`/`extendedCount`，`federation_status` 增 `followMs` 进度时间线；③**D2 运行期续时**：新增 `invoke-extend`/`invoke-extend-resp` 帧与能力位 `extend-v1`、工具 `federation_extend`（加入 `FED_DENIED_TOOLS`），仅原派活方可续，`1000–3600000ms`/次、≤5 次、≤30 分钟、固定码 `invalid-params`/`busy`、审计 `invoke-extended`；④**后台会话续接**：`wait:false` 成功也写 `rememberSession`；⑤**E 通用本机自举**：`bootstrapLocalEnvironment()` 按 `process.platform` 动态探测并写本机 `var/federation-env.json`，`hello` 只报布尔 `bootstrapReady`，不固化任何主机/路径/端口（工程宪法新增 §1.3）；⑥`test/loop-chain.mjs` 改动态端口消除固定端口 EADDRINUSE。回归 `test/dispatch-progress.mjs` 与 `test/capabilities.mjs`；`npm run check` 全绿（49 套 e2e + pack）；随 0.0.28 发布并推送 Gitee/AtomGit。

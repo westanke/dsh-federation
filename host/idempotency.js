@@ -9,7 +9,7 @@
  *
  * 用法：
  *   const store = new IdempotencyStore({ dir: '', maxLines: 1000, ttlMs: 600000 })
- *   const replay = store.check(key)        // null | {ok:true,result} | {ok:false,code}
+ *   const replay = store.check(key, owner) // null | {ok:true,result} | {ok:false,code}
  *   if (!replay && store.begin(key)) {     // 拿到执行权
  *     try { ...; store.settle(key, { ok:true, result }) }
  *     catch { store.settle(key, { ok:false, code:'runtime-error' }) }
@@ -58,13 +58,15 @@ export class IdempotencyStore {
    * 查上一次结算结果用于幂等重放。
    * - 未见过 / 仅 inflight / 已过期 → null
    * - 已结算 → {ok:true, result} 或 {ok:false, code}
+   * - 传 owner 时，归属不同 peer 的记录一律视为未命中（防跨 peer 重放结果正文）。
    * 过期记录会被删除（持久化模式下同步从磁盘清除）。
    */
-  check(key) {
+  check(key, owner) {
     if (!safeKey(key)) return null
     this.#evictExpired()
     const rec = this.records.get(key)
     if (!rec || rec.state !== 'settled') return null
+    if (owner !== undefined && rec.owner !== undefined && rec.owner !== owner) return null
     // 失败重放也要带绝对时间（不只 code），否则派活方回执只剩「多少秒」。
     const timeFields = {}
     for (const field of ['startedAt', 'startedAtText', 'endedAt', 'endedAtText', 'durationMs']) {
@@ -87,15 +89,22 @@ export class IdempotencyStore {
     return !!rec && rec.state === 'inflight'
   }
 
+  /** 结算/在途记录的归属 peer（无归属返回 ''）；用于跨 peer 越权审计。 */
+  ownerOf(key) {
+    if (!safeKey(key)) return ''
+    this.#evictExpired()
+    return this.records.get(key)?.owner || ''
+  }
+
   /**
    * 标记 inflight，拿到“执行权”。
    * 已存在任何记录（inflight 或 settled）→ false（重复）；否则 true。
    */
-  begin(key) {
+  begin(key, owner) {
     if (!safeKey(key)) return false
     this.#evictExpired()
     if (this.records.has(key)) return false
-    this.records.set(key, { key, state: 'inflight', ts: Date.now() })
+    this.records.set(key, { key, state: 'inflight', ...(owner ? { owner } : {}), ts: Date.now() })
     this.#trim()
     return true
   }
@@ -107,10 +116,10 @@ export class IdempotencyStore {
   settle(key, {
     ok, result, code, startedAt, startedAtText, endedAt, endedAtText, durationMs,
     missing, acceptance, reloadInterrupted,
-  } = {}) {
+  } = {}, owner) {
     if (!safeKey(key)) return false
     this.#evictExpired()
-    const rec = { key, state: 'settled', ok: ok === true, ts: Date.now() }
+    const rec = { key, state: 'settled', ok: ok === true, ...(owner ? { owner } : {}), ts: Date.now() }
     if (rec.ok) {
       if (result !== undefined) rec.result = result
     } else {

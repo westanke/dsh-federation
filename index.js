@@ -33,7 +33,7 @@ import {
   downloadIrohBinary, assetForPlatform, supportedPlatforms, defaultDownloadDir,
 } from './host/iroh-download.js'
 import { readFile as fsReadFile } from 'node:fs/promises'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { randomUUID, createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -62,6 +62,15 @@ const clockText = ts => {
   if (Number.isNaN(d.getTime())) return ''
   const p = n => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/**
+ * 安全加固：把对端自报画像/成员备注收敛为安全单行 token，防 system prompt 注入。
+ * 只允许字母数字、下划线、点、连字符、中文与空格；剥离换行、控制字符与指令符号。
+ */
+export const sanitizePromptText = (value, max = 80) => {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[^\w.\-一-龥 ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
 /**
@@ -254,9 +263,11 @@ export function apply(ctx, config = {}) {
   // 全互联要 listenPort + 会合服务（每个节点都 serve 并从会合发现其他节点）。
   const dialCanDiscover = irohRole === 'dial' && discovery.configured
   const meshReady = !!listenPort && discovery.configured
-  const ready = mode === 'direct' ? !!listenPort
+  // M1：direct 非回环监听必须配 authToken，否则不启动 daemon（面板可见原因）。
+  const directNeedsToken = mode === 'direct' && listenHost !== '127.0.0.1' && !authToken
+  const ready = !directNeedsToken && (mode === 'direct' ? !!listenPort
     : fullMesh ? meshReady
-      : (irohRole === 'dial' ? (!!irohTicket || dialCanDiscover) : !!listenPort)
+      : (irohRole === 'dial' ? (!!irohTicket || dialCanDiscover) : !!listenPort))
 
   // 运行时可调的默认模型 + 白名单上移到早退之前：配置面板需要展示两者，
   // 故 config 路由及其依赖不能出现在「daemon 已就绪」之后（issue IL4GLZ）。
@@ -379,7 +390,8 @@ export function apply(ctx, config = {}) {
         const auto = {
           hostId: { value: gitRv.hostId, source: gitRv.hostIdSource },
           cwdSource: { value: configuredCwd || hostDefaultCwd, source: configuredCwd ? 'config' : 'host-default' },
-          gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source },
+          // 只回凭据来源类别，不回显 token 文件路径（低危隐私收敛）。
+          gitToken: { configured: !!gitTokenLoaded.token, source: gitTokenLoaded.source ? gitTokenLoaded.source.split(':')[0] : '' },
           gitOwner: { value: gitRv.owner || '', source: gitRv.ownerSource },
           gitRepo: { value: gitRepo, source: 'fixed' },
           irohBinary: { value: resolveIrohBinary(irohBinary), source: irohBinary ? 'config' : 'auto' },
@@ -530,7 +542,26 @@ export function apply(ctx, config = {}) {
 
   if (!peerId || !ready) {
     ctx.logger?.warn?.('[federation] peerId 未配置，协同 daemon 未启用（listenPort 留空已默认 43010）')
-    return
+    // 管理面诊断仍须可达：让用户/面板看到「非回环缺 authToken 已拒启」的可执行修复建议。
+    const offDiagEarly = ctx.webServer.register({
+      kind: 'exact', path: '/federation/diagnostics',
+      handler: (_req, res) => {
+        const checks = [
+          ...(peerId ? [] : [{ name: 'peerId', level: 'error', message: '未配置 peerId，daemon 不会启用', fix: '配置 peerId' }]),
+          ...(directNeedsToken ? [{
+            name: 'authToken', level: 'error',
+            message: '非回环监听未设 authToken，daemon 已拒绝启动',
+            fix: '配置 authToken 或改回 listenHost=127.0.0.1',
+          }] : []),
+          { name: 'daemon', level: 'error', message: 'daemon 未启用', fix: '检查 peerId/listenHost/authToken 后重载插件' },
+        ]
+        json(res, 200, {
+          healthy: false, errors: checks.length, warnings: 0, checks,
+          summary: { peerId, mode, peers: 0, pending: 0, queued: 0 },
+        })
+      },
+    })
+    return () => offDiagEarly()
   }
 
   const shared = {
@@ -549,7 +580,7 @@ export function apply(ctx, config = {}) {
           mesh.attach(serve)
           // 每个发现的 peer 动态建一条 dial；ticket 变化时经 provider 重新发现。
           meshManager = new MeshManager({
-            mesh, discovery, allowedPeers, selfId: peerId,
+            mesh, discovery, allowedPeers, blockedPeers, selfId: peerId,
             pollMs: Number(config.meshPollMs) || 15000,
             logger: shared.logger,
             makeDialTransport: peer => new IrohTransport({
@@ -665,10 +696,18 @@ export function apply(ctx, config = {}) {
   const fileSendRoots = [
     configuredCwd, hostDefaultCwd, fileTransfer.dir,
   ].filter(r => typeof r === 'string' && r).map(r => path.resolve(r))
-  const isFileSendAllowed = p => fileSendRoots.some(root => {
-    const rel = path.relative(root, p)
-    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-  })
+  // 低危加固：先 realpath 再比对白名单根，堵住符号链接指向工作区外文件。
+  const isFileSendAllowed = p => {
+    const abs = path.resolve(p)
+    let real = abs
+    try { real = realpathSync(abs) } catch { /* 目标尚不存在时退回词法路径 */ }
+    return fileSendRoots.some(root => {
+      let realRoot = root
+      try { realRoot = realpathSync(root) } catch { /* 根目录不存在时退回词法路径 */ }
+      const rel = path.relative(realRoot, real)
+      return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+    })
+  }
 
   // 环境画像统一口径（#6/#1）：版本 + 权限模式 + 联邦硬禁工具名，不含路径/IP/令牌。
   const envOptions = () => ({
@@ -1096,19 +1135,25 @@ export function apply(ctx, config = {}) {
     for (const key of ['os', 'arch', 'language', 'runtime', 'tools']) {
       const v = env[key]
       if (v === undefined || v === null || v === '') continue
-      if (Array.isArray(v)) { if (v.length) parts.push(`${key}=${v.join('/')}`) }
-      else parts.push(`${key}=${v}`)
+      if (Array.isArray(v)) {
+        const clean = v.map(x => sanitizePromptText(x, 48)).filter(Boolean).slice(0, 24)
+        if (clean.length) parts.push(`${key}=${clean.join('/')}`)
+      } else {
+        const clean = sanitizePromptText(v, 64)
+        if (clean) parts.push(`${key}=${clean}`)
+      }
     }
-    return parts.join(', ')
+    return parts.join(', ').slice(0, 512)
   }
   const membersPrompt = () => {
     const peers = daemon.peers()
     const lines = peers.map(p => {
       const env = describeEnv(p.env)
       const team = teamRoles.get(p.id) ?? {}
-      const role = team.role ? ` (role: ${team.role})` : ''
-      const duty = team.description ? ` — ${team.description}` : ''
-      return `- ${p.id}${p.name && p.name !== p.id ? ` (${p.name})` : ''}${role}${env ? ` [${env}]` : ''}${duty}`
+      const role = sanitizePromptText(team.role, 48)
+      const duty = sanitizePromptText(team.description, 160)
+      const name = sanitizePromptText(p.name, 64)
+      return `- ${sanitizePromptText(p.id, 128)}${name && name !== p.id ? ` (${name})` : ''}${role ? ` (role: ${role})` : ''}${env ? ` [${env}]` : ''}${duty ? ` — ${duty}` : ''}`
     })
     return [
       '# Federated peers (dsh-federation)',

@@ -6,8 +6,18 @@
  * iroh-transport 复用本类：iroh-serve 是纯 TCP 隧道，只搬字节不碰 NDJSON。
  */
 import net from 'node:net'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { decodeFedEnvelope, encodeFedEnvelope, FED_FRAME_MAX_BYTES } from './transport.js'
 import { deriveKey, encryptLine, decryptLine } from './crypto.js'
+
+/** 未绑定连接握手超时：防止半开连接长期占着 socket 与缓冲区（M1）。 */
+const HANDSHAKE_TIMEOUT_MS = 8000
+
+/** 恒定时间 token 比较：先做 SHA-256 定长摘要，避免长度/前缀时序泄露。 */
+const safeTokenEqual = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
+}
 
 export class LocalTcpTransport {
   constructor(options) {
@@ -88,6 +98,16 @@ export class LocalTcpTransport {
     if (this.closed) { socket.destroy(); return }
     this.sockets.add(socket)
     socket.setKeepAlive(true, 30000)
+    if (socket.fedPeerId === undefined) {
+      const timer = setTimeout(() => {
+        if (socket.fedPeerId === undefined && !socket.destroyed) {
+          this.audit?.record('hello-timeout', { reason: 'unbound-handshake' })
+          socket.destroy()
+        }
+      }, HANDSHAKE_TIMEOUT_MS)
+      timer.unref?.()
+      socket.fedHandshakeTimer = timer
+    }
     let buffer = ''
     socket.setEncoding('utf8')
     for (const hello of this.helloCache) socket.write(this.line(hello))
@@ -119,8 +139,13 @@ export class LocalTcpTransport {
         this.onEnvelope?.(from, envelope)
       }
     })
-    socket.on('close', () => this.sockets.delete(socket))
-    socket.on('error', () => this.sockets.delete(socket))
+    const cleanup = () => {
+      clearTimeout(socket.fedHandshakeTimer)
+      socket.fedHandshakeTimer = undefined
+      this.sockets.delete(socket)
+    }
+    socket.on('close', cleanup)
+    socket.on('error', cleanup)
   }
 
   /** 未绑定连接只认首帧 hello：peerId 在白名单且 token 一致。 */
@@ -132,7 +157,7 @@ export class LocalTcpTransport {
       this.audit?.record('hello-self', { reason: claimed === this.peerId ? 'self' : 'empty' })
       return undefined
     }
-    if (this.options.authToken && envelope.token !== this.options.authToken) {
+    if (this.options.authToken && !safeTokenEqual(envelope.token, this.options.authToken)) {
       this.audit?.record('hello-bad-token', { peer: claimed, reason: 'token-mismatch' })
       this.log('rejected hello: bad token')
       socket.destroy()
@@ -153,6 +178,8 @@ export class LocalTcpTransport {
       return undefined
     }
     socket.fedPeerId = claimed
+    clearTimeout(socket.fedHandshakeTimer)
+    socket.fedHandshakeTimer = undefined
     this.log(`bound socket to peer ${claimed}`)
     return claimed
   }

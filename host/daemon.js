@@ -29,7 +29,7 @@
  * - 房间消息只投递给本机订阅者（由桥推给手机），不回显给发送方以外的房间。
  */
 import { decodeFedEnvelope, encodeFedEnvelope } from './transport.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { IdempotencyStore } from './idempotency.js'
 import { capabilitySupported, ADVERTISED_CAPABILITIES } from './capabilities.js'
 import { decide, applyApproval, normalizeMode } from './permission.js'
@@ -40,6 +40,39 @@ import { createTargetQueue } from './target-queue.js'
  * 导致「A→B→…→第17节点→A」的回环漏检。这里保留全链去重语义，超长直接拒绝而非截断。
  */
 const MAX_VIA_HOPS = 64
+
+/**
+ * 安全加固：入站幂等键按来源 peer 命名空间隔离。
+ * 旧实现直接用 idempotencyKey || callId，任意已认证 peer 可用他人键重放结果/抢占执行权。
+ * SHA-256 摘要（64 hex）满足 IdempotencyStore.KEY_RE，且不带分隔符、不泄露 peerId。
+ */
+const scopedIdempotencyKey = (from, raw) => {
+  const clean = String(raw || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128)
+  if (!clean) return ''
+  return createHash('sha256').update(`${String(from || '')}\u0000${clean}`).digest('hex')
+}
+
+/** 安全加固：hello 自报画像/名称收敛为安全单行文本，防注入 system prompt（M6）。 */
+const sanitizeHelloText = (value, max = 64) => {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[^\w.\-一-龥 ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+const sanitizeHelloEnv = env => {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return undefined
+  const out = {}
+  for (const key of ['os', 'arch', 'language', 'runtime', 'dshVersion', 'pluginVersion',
+    'permissionMode', 'tools', 'fedDeniedTools']) {
+    const v = env[key]
+    if (Array.isArray(v)) {
+      out[key] = v.map(x => sanitizeHelloText(x, 48)).filter(Boolean).slice(0, 32)
+    } else if (typeof v === 'string' || typeof v === 'number') {
+      const clean = sanitizeHelloText(String(v), 64)
+      if (clean) out[key] = clean
+    }
+  }
+  return out
+}
 
 /** @typedef {import('./types.js').FedInvokeRequest} FedInvokeRequest */
 /** @typedef {import('./types.js').FedInvokeEvent} FedInvokeEvent */
@@ -140,6 +173,8 @@ export class FederationDaemon {
     this.lateWatchers = new Map()
     /** 按 callId 缓存本机已结算结果（供 invoke-reconcile 查询），有界。 */
     this.settledByCallId = new Map()
+    /** callId → 归属 peer（入站 = from；出站 = target），用于 reconcile/status/cancel 归属校验。 */
+    this.settledOwnerByCallId = new Map()
     /** 入站 callId → idempotencyKey，插件重载中断时用于落幂等结算。 */
     this.inboundKeys = new Map()
     this.lateWatcherTtlMs = Number(options.lateWatcherTtlMs) || 30 * 60 * 1000
@@ -331,11 +366,14 @@ export class FederationDaemon {
     this.lateWatchers.set(callId, { target: request.target, request, ts: now })
   }
 
-  /** 按 callId 缓存已结算结果，供 invoke-reconcile 主动核对。 */
-  #rememberSettled(callId, result) {
+  /** 按 callId 缓存已结算结果，供 invoke-reconcile 主动核对；owner 用于归属隔离。 */
+  #rememberSettled(callId, result, owner) {
     this.settledByCallId.set(callId, result)
+    this.settledOwnerByCallId.set(callId, owner || '')
     if (this.settledByCallId.size > this.maxLateWatchers) {
-      this.settledByCallId.delete(this.settledByCallId.keys().next().value)
+      const oldest = this.settledByCallId.keys().next().value
+      this.settledByCallId.delete(oldest)
+      this.settledOwnerByCallId.delete(oldest)
     }
   }
 
@@ -349,7 +387,7 @@ export class FederationDaemon {
       if (entry?.timer) clearTimeout(entry.timer)
       this.pending.delete(callId)
       this.taskProgress.delete(callId)
-      this.#rememberSettled(callId, value)
+      this.#rememberSettled(callId, value, request.target)
       try {
         this.onSettled?.({
           callId, target: request.target, request, result: value,
@@ -369,7 +407,7 @@ export class FederationDaemon {
     this.taskProgress.set(callId, {
       direction: 'outbound', peer: request.target, capability: request.capability,
       startedAt, lastText: '', lastEventAt: startedAt, chunkCount: 0,
-      timeoutMs, deadlineMs: deadline.ms, extendedCount: 0,
+      timeoutMs, deadlineMs: deadline.ms, extendedCount: 0, owner: request.target,
     })
     this.#armDispatchTimer(callId)
     const envelope = {
@@ -390,10 +428,10 @@ export class FederationDaemon {
   /** 目标离线时入队；上线 hello 后 flush，超时前保持 promise 挂起（语义与在途一致）。 */
   queueInvoke(request, emit, callId) {
     return new Promise(resolve => {
-      this.taskProgress.set(callId, {
-        direction: 'outbound', peer: request.target, capability: request.capability,
-        startedAt: Date.now(), lastText: '', queued: true,
-      })
+    this.taskProgress.set(callId, {
+      direction: 'outbound', peer: request.target, capability: request.capability,
+      startedAt: Date.now(), lastText: '', queued: true, owner: request.target,
+    })
       const timer = setTimeout(() => {
         this.queuedInvokes.delete(callId)
         this.taskProgress.delete(callId)
@@ -447,7 +485,7 @@ export class FederationDaemon {
       this.taskProgress.delete(callId)
       this.audit?.record('invoke-cancelled', { peer: queued.target, callId, reason: 'queued' })
       const value = { ok: false, code: 'cancelled' }
-      this.#rememberSettled(callId, value)
+      this.#rememberSettled(callId, value, queued.target)
       try { this.onSettled?.({ callId, target: queued.target, request: queued.request, result: value, reason: 'cancelled' }) } catch { /* 容错 */ }
       queued.resolve({ ok: false, code: 'cancelled' })
       return true
@@ -460,7 +498,7 @@ export class FederationDaemon {
     this.taskProgress.delete(callId)
     this.audit?.record('invoke-cancelled', { peer: pending.target, callId, reason: 'inflight' })
     const value = { ok: false, code: 'cancelled' }
-    this.#rememberSettled(callId, value)
+    this.#rememberSettled(callId, value, pending.target)
     try {
       this.onSettled?.({ callId, target: pending.target, request: pending.request, result: value, reason: 'cancelled' })
     } catch { /* 容错 */ }
@@ -475,11 +513,13 @@ export class FederationDaemon {
    * 本机会话进度快照：从 taskProgress 旁路表汇总，不经过 agent 会话。
    * 给 callId 只返回该任务；否则返回全部在途。绝对时间 + 已运行时长，不含宿主路径。
    */
-  statusSnapshot(callId) {
+  statusSnapshot(callId, owner) {
     const now = Date.now()
     const rows = []
     for (const [id, p] of this.taskProgress) {
       if (callId && id !== callId) continue
+      // 跨 peer 只回属于自己的在途快照，不泄露他人任务的进度/能力/耗时。
+      if (owner && p.owner && p.owner !== owner) continue
       rows.push({
         callId: id,
         direction: p.direction,
@@ -671,7 +711,7 @@ export class FederationDaemon {
     }
     this.inflightWaiters.clear()
     for (const [callId, pending] of this.pending) {
-      this.#rememberSettled(callId, settleValue)
+      this.#rememberSettled(callId, settleValue, pending.target)
       try {
         this.onSettled?.({ callId, target: pending.target, request: pending.request, result: settleValue, reason })
       } catch { /* 钩子容错 */ }
@@ -696,7 +736,7 @@ export class FederationDaemon {
     this.resultQueries.clear()
     for (const [callId, item] of this.queuedInvokes) {
       clearTimeout(item.timer)
-      this.#rememberSettled(callId, settleValue)
+      this.#rememberSettled(callId, settleValue, item.target)
       try {
         this.onSettled?.({ callId, target: item.target, request: item.request, result: settleValue, reason })
       } catch { /* 钩子容错 */ }
@@ -704,9 +744,9 @@ export class FederationDaemon {
     }
     this.queuedInvokes.clear()
     if (interrupted) {
-      for (const key of this.inboundKeys.values()) {
-        this.idem.settle(key, { ok: false, code: 'reload-interrupted', reloadInterrupted: true })
-        this.flushInflightWaiters(key)
+      for (const item of this.inboundKeys.values()) {
+        this.idem.settle(item.key, { ok: false, code: 'reload-interrupted', reloadInterrupted: true }, item.owner)
+        this.flushInflightWaiters(item.key)
       }
     }
     this.inboundKeys.clear()
@@ -756,12 +796,13 @@ export class FederationDaemon {
     }
     if (framed.t === 'hello') {
       const isNew = !this.peerTable.has(from)
+      const cleanName = sanitizeHelloText(framed.name, 64)
+      const cleanEnv = sanitizeHelloEnv(framed.env)
       this.peerTable.set(from, {
-        id: from, name: framed.name, online: true,
+        id: from, name: cleanName || undefined, online: true,
         ...(Array.isArray(framed.capabilities) && framed.capabilities.length > 0
-          ? { capabilities: framed.capabilities } : {}),
-        ...(framed.env && typeof framed.env === 'object' && !Array.isArray(framed.env)
-          ? { env: framed.env } : {}),
+          ? { capabilities: framed.capabilities.filter(c => typeof c === 'string').slice(0, 64) } : {}),
+        ...(cleanEnv ? { env: cleanEnv } : {}),
       })
       // 只在**第一次**见到对方时回 hello（握手对称但收敛）——双方启动时的两次广播
       // 各自触发一次回应，之后不再回，避免「你回我我回你」无限环。
@@ -798,7 +839,13 @@ export class FederationDaemon {
       return
     }
     if (framed.t === 'invoke-cancel') {
-      this.runningInbound.get(framed.callId)?.abort()
+      // 安全加固：只有原派活方可中止在途入站任务，跨 peer 取消记审计并忽略。
+      const controller = this.runningInbound.get(framed.callId)
+      if (controller && controller.owner !== from) {
+        this.audit?.record('invoke-cancel-denied', { peer: from, callId: framed.callId })
+        return
+      }
+      controller?.abort()
       return
     }
     if (framed.t === 'invoke-extend') {
@@ -852,11 +899,11 @@ export class FederationDaemon {
     }
     if (framed.t === 'invoke-status') {
       // 对端 daemon 主动问进度：本机直接答，完全不惊动 agent 会话（卡死也能答）。
-      // 只回本机在途表快照，不回显任何宿主路径。
+      // 只回请求方自己的在途表快照，不回显任何宿主路径，不泄露他人任务进度。
       void this.transport.send(from, {
         v: 1, t: 'invoke-status-resp', from: this.identity.id,
         requestId: framed.requestId, ok: true,
-        tasks: this.statusSnapshot(framed.callId),
+        tasks: this.statusSnapshot(framed.callId, from),
         at: new Date().toISOString(),
       }).catch(() => {})
       return
@@ -874,16 +921,27 @@ export class FederationDaemon {
     if (framed.t === 'invoke-reconcile') {
       // 0.0.27 主动核对：按 callId / idempotencyKey 查本机幂等表与已结算缓存，
       // 让超时/断链后无需重派即可补回「迟到结算」。
-      const key = String(framed.idempotencyKey || framed.callId || '')
-        .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128)
-      const replay = key ? this.idem.check(key) : null
-      const byCall = framed.callId ? this.settledByCallId.get(framed.callId) : null
+      // 安全加固：按来源 peer 命名空间查键，且核对结算归属，跨 peer 只回固定拒绝码。
+      const rawKey = framed.idempotencyKey || framed.callId || ''
+      const key = scopedIdempotencyKey(from, rawKey)
+      const callOwner = framed.callId ? this.settledOwnerByCallId.get(framed.callId) : undefined
+      const idemOwner = key ? this.idem.ownerOf(key) : ''
+      if ((callOwner && callOwner !== from) || (idemOwner && idemOwner !== from)) {
+        this.audit?.record('invoke-reconcile-denied', { peer: from, callId: framed.callId })
+        void this.transport.send(from, {
+          v: 1, t: 'invoke-reconcile-resp', from: this.identity.id,
+          requestId: framed.requestId, ok: false, code: 'capability-forbidden',
+        }).catch(() => {})
+        return
+      }
+      const replay = key ? this.idem.check(key, from) : null
+      const byCall = framed.callId && !callOwner ? this.settledByCallId.get(framed.callId) : null
       const settled = replay || byCall || null
       let payload = settled
       if (payload && JSON.stringify(payload).length > 48000) {
         payload = { ok: payload.ok, code: payload.code, truncated: true }
       }
-      const running = framed.callId ? this.statusSnapshot(framed.callId)[0] : null
+      const running = framed.callId ? this.statusSnapshot(framed.callId, from)[0] : null
       void this.transport.send(from, {
         v: 1, t: 'invoke-reconcile-resp', from: this.identity.id,
         requestId: framed.requestId, ok: true,
@@ -897,7 +955,11 @@ export class FederationDaemon {
       if (query === undefined) return
       clearTimeout(query.timer)
       this.reconcileRequests.delete(framed.requestId)
-      query.resolve({ ok: true, settled: framed.settled ?? null, running: framed.running ?? null })
+      query.resolve({
+        ok: framed.ok !== false,
+        ...(framed.ok === false ? { code: framed.code ?? 'capability-forbidden' } : {}),
+        settled: framed.settled ?? null, running: framed.running ?? null,
+      })
       return
     }
     if (framed.t === 'invoke-results-query') {
@@ -962,7 +1024,7 @@ export class FederationDaemon {
       const late = this.lateWatchers.get(framed.callId)
       if (late && late.target === from) {
         this.lateWatchers.delete(framed.callId)
-        this.#rememberSettled(framed.callId, value)
+        this.#rememberSettled(framed.callId, value, from)
         this.audit?.record('invoke-late-settlement', { peer: from, callId: framed.callId })
         try {
           this.onLateResult?.({ callId: framed.callId, target: from, request: late.request, result: value })
@@ -1016,10 +1078,9 @@ export class FederationDaemon {
     }
     const nextVia = [...via, this.identity.id]
 
-    // 幂等键：合法化后先查结算记录，命中直接重放上次结果（含失败），不再执行。
-    const key = String(request.idempotencyKey || request.callId || '')
-      .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128)
-    const replay = key ? this.idem.check(key) : null
+    // 幂等键：按来源 peer 命名空间隔离，命中直接重放上次结果（含失败），不再执行。
+    const key = scopedIdempotencyKey(from, request.idempotencyKey || request.callId)
+    const replay = key ? this.idem.check(key, from) : null
     if (replay) {
       this.audit?.record('invoke-idempotent-replay', { peer: from, callId: request.callId, key })
       done(replay.ok, replay.ok
@@ -1048,8 +1109,8 @@ export class FederationDaemon {
       }
       return
     }
-    if (key && !this.idem.begin(key)) return
-    if (key) this.inboundKeys.set(request.callId, key)
+    if (key && !this.idem.begin(key, from)) return
+    if (key) this.inboundKeys.set(request.callId, { key, owner: from })
 
     // 运行时权限：高危能力按模式判定；default 待审批按超时默认拒绝收敛，无人值守不永久挂起。
     const peerHighRisk = this.peerPermissions[from]?.highRiskGranted === true
@@ -1062,7 +1123,7 @@ export class FederationDaemon {
         peer: from, callId: request.callId, reason: decision.reason,
       })
       done(false, { code: 'capability-forbidden' })
-      if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }); this.flushInflightWaiters(key) }
+      if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }, from); this.flushInflightWaiters(key) }
       this.inboundKeys.delete(request.callId)
       return
     }
@@ -1078,7 +1139,7 @@ export class FederationDaemon {
     this.taskProgress.set(request.callId, {
       direction: 'inbound', peer: from, capability: request.capability,
       startedAt, lastText: '', lastEventAt: startedAt, chunkCount: 0,
-      timeoutMs, deadlineMs: deadline.ms, extendedCount: 0,
+      timeoutMs, deadlineMs: deadline.ms, extendedCount: 0, owner: from,
     })
     try {
       // 待审批（default 模式 + 高危）：无外部审批通道时按超时默认拒绝收敛。
@@ -1098,7 +1159,7 @@ export class FederationDaemon {
         if (!verdict.allowed) {
           this.audit?.record('invoke-approval-timeout', { peer: from, callId: request.callId, key })
           done(false, { code: 'capability-forbidden' })
-          if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }); this.flushInflightWaiters(key) }
+          if (key) { this.idem.settle(key, { ok: false, code: 'capability-forbidden' }, from); this.flushInflightWaiters(key) }
           this.inboundKeys.delete(request.callId)
           return
         }
@@ -1133,10 +1194,10 @@ export class FederationDaemon {
         ? { ok: true, result: result.result, ...timeFieldsOf(result.result ?? {}) }
         : { ok: false, code: result.code, ...timeOnFailure, ...failureExtra }
       if (key) {
-        this.idem.settle(key, settledRecord)
+        this.idem.settle(key, settledRecord, from)
         this.flushInflightWaiters(key)
       }
-      this.#rememberSettled(request.callId, settledRecord)
+      this.#rememberSettled(request.callId, settledRecord, from)
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: result.ok,
@@ -1146,8 +1207,8 @@ export class FederationDaemon {
       })
     } catch {
       const value = { ok: false, code: 'runtime-error' }
-      if (key) { this.idem.settle(key, value); this.flushInflightWaiters(key) }
-      this.#rememberSettled(request.callId, value)
+      if (key) { this.idem.settle(key, value, from); this.flushInflightWaiters(key) }
+      this.#rememberSettled(request.callId, value, from)
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
         ok: false, code: 'runtime-error',

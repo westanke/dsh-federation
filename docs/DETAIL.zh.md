@@ -177,3 +177,15 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 - **后台会话续接修复**：`wait:false` 后台成功也调用 `rememberSession`，让 0.0.27 的自动续接对后台派活生效。
 - **通用本机自举（E）**：`bootstrapLocalEnvironment()` 按 `process.platform` 动态探测运行时与执行入口、读本机 PATH 来源，缓存到本机 `var/federation-env.json`，提示注入 `fed-` 会话首条消息（排在 FED_GUARD 之后）；`hello` 只报布尔 `bootstrapReady`，任何路径不进帧/回执。不固化主机名、盘符、安装目录或端口（见工程宪法 §1.3）。
 - 回归 `test/dispatch-progress.mjs` + `test/capabilities.mjs` + `test/loop-chain.mjs`（动态端口）。
+
+### 安全审查加固（0.0.28 追加，2026-12-23）
+
+按双端安全审查报告（本机 + Gitee 克隆独立复核，结果一致）修复，帧名与既有字段不变，仅收紧归属与拒绝语义，保持功能完整与向后兼容：
+
+- **入站帧归属校验（H1）**：`settledByCallId` 与 `IdempotencyStore` 记录归属 peer（`owner`）；`invoke-reconcile` / `invoke-status` / `invoke-cancel` 只认请求方自己的结算与在途任务。跨 peer 核对返回 `ok:false` + 固定码 `capability-forbidden`（`invoke-reconcile-resp` 透传 `ok`/`code`），跨 peer 取消写审计 `invoke-cancel-denied` 并忽略。
+- **幂等键 peer 命名空间（H2）**：入站 `idempotencyKey || callId` 改为 `sha256(from + \0 + clean)`（64 hex，满足 `KEY_RE`），跨 peer 同键不再互相重放或抢占；同 peer 重放语义不变。
+- **read-only 禁单补齐（H3）**：`FED_READ_ONLY_DENIED` 包含 `FED_PROFILE_WRITE_DENIED` 与 `run_code` / `cua_run_code` / `codebuddy_ask`；`read-only ⊇ profile-write ⊇ FED_DENIED_TOOLS`。
+- **传输与执行加固（M1/M2/M6/M7/M8）**：direct 非回环监听缺 `authToken` 时 daemon 不启用（管理面 `/federation/diagnostics` 仍可达，报 `authToken: error`）；`hello` token 用 SHA-256 + `timingSafeEqual` 恒定时间比较，未绑定 socket 8s 握手超时；`via` 在执行层不再截断（daemon `MAX_VIA_HOPS=64` 且超长拒帧）；hello 自报画像与成员备注字符白名单净化；`iroh-tunnel.js` 的 ticket 日志与异常文本脱敏；`MeshManager` 透传 `blockedPeers`。
+- **低危收敛**：config 诊断只回 gitToken 来源类别；文件发送白名单先 `realpath`；`loop-guard` 跳数对齐 64；CI 资产名 basename 校验。
+- **保留兼容设计**：`sharedSecret` 派生算法与 `fileAuthRequired` 默认值未改（避免破坏双端互通与既有功能）；`invoke-results-query` 仅回不含正文的结算索引（任务板依赖）。
+- 回归 `test/security-hardening-20261223.mjs` + `test/reliability-fixes.mjs`；`npm run check` 全绿。

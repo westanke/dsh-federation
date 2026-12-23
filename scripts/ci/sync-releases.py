@@ -148,6 +148,11 @@ def main():
                 existing = {a["name"]: a for a in gh_assets}
                 for asset_name, dl_url in wanted_assets(rel):
                     target_name = ascii_asset_name(asset_name)
+                    # 安全加固：远端资产名不得带路径穿越/控制字符，落盘前先收敛。
+                    if (not target_name or os.path.basename(target_name) != target_name
+                            or ".." in target_name or any(ord(c) < 32 for c in target_name)):
+                        print("    ::warning::非法资产名，跳过：%r" % asset_name)
+                        continue
                     if target_name in existing:
                         print("    · 资产已存在：%s" % target_name)
                         continue

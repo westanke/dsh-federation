@@ -213,6 +213,8 @@ test/*.mjs               ← e2e（17 套）
 - `派活工具 await 到底 = 本地 agent 卡住` — `federation_dispatch` 原 `await invoke()` 等 `invoke-done`，本地执行被工具阻塞；完成结果只在当次回执/可选落盘历史可取。0.0.22 加 `wait:false` 立即返回 callId，后台结算写有界内存表 `asyncResults`，新工具 `federation_result` 取回；默认同步语义不变，`federation_result` 纳入派活会话拒绝清单。回归 `test/background-dispatch.mjs`。
 - `成员角色要本机视角且任务板要合并两路` — 把对端当团队成员管理时，角色/职责是【本机设置】，有界 64、落盘 `var/federation-team.json`，不跨主机同步、不采路径/IP/令牌；`federation-peers` 注入角色让 agent 知道派给谁。`federation_tasks` 需合并 `daemon.statusSnapshot()` 在途 + `asyncResults` 已完成（后台结果必须记 `target` 才能按 peer/role 过滤），两工具加入派活会话拒绝清单防反向管理。回归 `test/team-management.mjs`。
 - `胶囊样式 + 面板 useState 顺序` — 输入框工具行（`conversation.input.left`）与输入框下方状态条（`conversation.composer.dock`）统一 `border-radius:999px` + 底色描边胶囊，只用主题白名单 token（`--dsw-alias-bg-layer-2` 做 hover，不存在 `--dsw-alias-interactive-bg-hover`；回归 `test/bugfix-regressions.mjs`）。`client.js` 的 `FederationPanel` 新增 useState 会平移后续索引，`test/panel-ux.mjs` 与 `test/settings-ui.mjs` 按索引喂 mock state 必须同步改；`team-ui-api.mjs` 守本机管理面 REST 与胶囊样式。
+- `跨 peer 帧归属与幂等命名空间` — `invoke-reconcile`/`invoke-status`/`invoke-cancel` 必须按来源 `from` 校验归属（否则任意 peer 可凭 callId 读他人结果或中止任务）；入站幂等键必须 `sha256(from + \0 + clean)` 隔离，禁止直接用 `idempotencyKey || callId`。越权只回固定码 `capability-forbidden`、不回显路径/正文。回归 `test/security-hardening-20261223.mjs`。
+- `read-only 禁单要含 profile-write 与通用代码执行` — 黑名单式授权极易漏 `run_code`/`cua_run_code`/`codebuddy_ask`；`FED_READ_ONLY_DENIED` 必须 ⊇ `FED_PROFILE_WRITE_DENIED` ⊇ `FED_DENIED_TOOLS`。非回环 direct 监听缺 authToken 不启动 daemon，但管理面 `/federation/diagnostics` 仍须可达并报 error（回归 `test/hardening.mjs` 的 diagnostics 用例）。
 
 ---
 
