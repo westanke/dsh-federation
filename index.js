@@ -671,9 +671,15 @@ export function apply(ctx, config = {}) {
   })
   // 0.0.29：派活会话硬守卫状态常驻内存（auditLogDir 留空时诊断也不漏报），
   // 并按内核 tools.restrict / tools.guard 探测结果动态宣告 dispatch-guard-v1。
+  // cordis 对未注入属性直接抛错（不能用 ctx.tools?. 可选链挡住 throw）；
+  // 用 ctx.get('tools') 安全取服务，缺席时保守判定无守卫，首次派活再以 agent.ctx.tools 复核。
+  let kernelGuardTool = undefined
+  try {
+    kernelGuardTool = typeof ctx.get === 'function' ? ctx.get('tools') : ctx.tools
+  } catch { /* 服务未注入，按缺席处理 */ }
   const kernelGuardProbe = {
-    restrict: typeof ctx.tools?.restrict === 'function',
-    guard: typeof ctx.tools?.guard === 'function',
+    restrict: typeof kernelGuardTool?.restrict === 'function',
+    guard: typeof kernelGuardTool?.guard === 'function',
   }
   const kernelGuardSupported = kernelGuardProbe.restrict && kernelGuardProbe.guard
   const allowGuardDegradation = config.allowGuardDegradation === true

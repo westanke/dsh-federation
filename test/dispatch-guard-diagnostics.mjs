@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { apply } from '../index.js'
 import { installFedExecutionGuards } from '../host/executor.js'
 import { createAgentExecutor } from '../host/executor.js'
 import { FederationDaemon } from '../host/daemon.js'
@@ -90,5 +92,46 @@ console.log('PASS hello 能力位装配与动态更新')
   assert.match(src('../host/daemon.js'), /typeof result\.detail === 'string'/)
 }
 console.log('PASS 诊断与回执装配检查')
+
+// ── 5：cordis 式 ctx 读未注入属性抛错，不得导致 apply 崩溃 ──
+{
+  const routes = new Map()
+  const disposers = []
+  const cordisCtx = {
+    get(name) { return name === 'tools' ? { restrict() {}, guard() {} } : undefined },
+    get tools() { throw new Error('cannot get property "tools" without inject') },
+    logger: { info() {}, warn() {}, error() {} },
+    effect(h) { const off = h(); disposers.push(off); return off },
+    inject(_deps, h) {
+      const off = h({ systemPrompt: { section: () => () => {} }, tools: { register: () => () => {} } })
+      disposers.push(off)
+      return off
+    },
+    on() { return () => {} },
+    agentLoop: { async create(id) { return { id, followup() {}, async whenIdle() {} } } },
+    webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
+  }
+  apply(cordisCtx, {
+    peerId: 'CORDIS-PROBE', transportMode: 'direct', listenHost: '127.0.0.1', listenPort: 0,
+    auditLogDir: '', invokeStoreDir: 'none',
+  })
+  const handler = routes.get('/federation/diagnostics')
+  assert.ok(handler, '诊断路由必须可达')
+  const req = Object.assign(new EventEmitter(), { url: '/federation/diagnostics', method: 'GET' })
+  let body = ''
+  const res = {
+    writeHead() {},
+    write(c) { body += c },
+    end(c) { if (c) body += c },
+  }
+  process.nextTick(() => req.emit('end'))
+  await handler(req, res)
+  const diag = JSON.parse(body)
+  const guard = diag.checks.find(c => c.name === 'dispatchGuard')
+  assert.ok(guard, 'dispatchGuard 检查项存在')
+  assert.match(guard.message, /内核探测 restrict=有 \/ guard=有/)
+  for (const off of disposers) { try { await off?.() } catch { /* 忽略 */ } }
+}
+console.log('PASS cordis 未注入 tools 属性不崩溃且探测经 ctx.get 生效')
 
 console.log('dispatch-guard-diagnostics: all assertions passed')

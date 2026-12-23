@@ -224,6 +224,7 @@ test/*.mjs               ← e2e（17 套）
 - `PTC run_code 不能进 tools.restrict` — 内核 `dsh-tools` 把 `run_code` 作为保留程序入口，`restrict({deny})` 含它即抛错导致整次守卫失败；必须从 restrict 禁单剔除并叠加 `tools.guard` 执行期硬拒，测试替身要复现该校验而非空实现。回归 `test/security-hardening-20261223.mjs` H2/M6。
 - `诊断别只信 audit.read + 守卫缺席要写进 hello 能力位` — `auditLogDir` 留空时 `AuditLog` 既不缓冲也不落盘，`/federation/diagnostics` 若只读 `audit.read({event:'fed-guard-degraded'})` 会把 M9 fail-closed 报成假 `ok`；守卫探测结果与降级次数必须常驻内存并直读。内核缺 `tools.restrict`/`tools.guard` 时还须在 hello 不宣告 `dispatch-guard-v1`，派活方前置拒绝 `unsupported-capability` 并带修复指引，不再白建 agent 拿模糊 `capability-forbidden`。回归 `test/dispatch-guard-diagnostics.mjs` + `test/capabilities.mjs`。
 - `跨主机 authToken 别硬编码默认值，也别让用户手填` — 私密会合仓 token 已由 `loadToken()` 自动读取；0.0.31 起 `host/crypto.js` 的 `deriveAuthToken(source, scope)` 用 HKDF-SHA256 单向派生帧 authToken，两端共享同一私密会合 token 即自动一致、免手填且无法反推 gitToken。显式 `authToken` 优先，无私密仓 token 仍 fail-closed；诊断与配置只报 `authTokenSource` 类别，不回显明文。回归 `test/auth-token-derivation.mjs`。
+- `cordis 未注入属性不能用可选链` — `ctx.tools?.restrict` 在 cordis 上仍会抛 `cannot get property "tools" without inject`，`apply()` 阶段直接激活失败；必须用 `try { ctx.get('tools') } catch {}` 安全取服务（与 `ctx.get('workingDirectory')` 同口径）。回归 `test/dispatch-guard-diagnostics.mjs` 第 5 组。
 
 ---
 

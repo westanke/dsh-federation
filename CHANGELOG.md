@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.32 (2026-12-23)
+
+- **修 cordis 未注入属性导致插件激活失败**（issue 本地留档 `调查报告/issue-本地留档-私密会合token自动派生authToken-20261223.md`）：0.0.31 的 `kernelGuardProbe` 直接用 `ctx.tools?.restrict`，而 cordis 对未 inject 的属性访问直接抛 `cannot get property "tools" without inject`，导致 `include:federation-panel` 激活失败。改为 `try { ctx.get('tools') }` 安全探测，缺席时保守判定无守卫并由首次派活复核 `agent.ctx.tools`；`test/dispatch-guard-diagnostics.mjs` 补 cordis 式 ctx 回归。`npm run check` 全绿（52 套 e2e + pack）。随 0.0.32 发布并推送 Gitee/AtomGit；双端须同步升级。
+
 ## 0.0.31 (2026-12-23)
 
 - **从私密会合仓 token 自动派生联邦 authToken，免手填**（issue 本地留档 `调查报告/issue-本地留档-私密会合token自动派生authToken-20261223.md`）：`host/crypto.js` 新增 `deriveAuthToken(sourceToken, scope)`（HKDF-SHA256 + 固定 salt + `dsh-federation-frame-auth-v1|<scope>` info，输出 64 hex，单向且按会合域隔离）；`index.js` 在 `gitTokenLoaded` 解析后，若未显式填 `authToken`，按会合后端从 `gitToken` 或 `rendezvousToken` 派生，两端共享同一私密会合 token 即自动一致，无需用户手填或修改配置。显式 `authToken` 仍优先，无私密仓 token 时保持 fail-closed；`/federation/config` 与 `/federation/diagnostics` 只报 `authTokenSource` 类别（`config`/`derived:git`/`derived:rendezvous`/`none`），不回显明文，面板文案同步说明自动派生。不改 `FED2.` 帧格式与 H1 握手顺序。新增 `test/auth-token-derivation.mjs`；`npm run check` 全绿（52 套 e2e + pack）。随 0.0.31 发布并推送 Gitee/AtomGit；双端须同步升级。
