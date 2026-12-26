@@ -35,6 +35,11 @@ assert.ok(clientText.includes('dsh-fed-pop'), '可点击胶囊应有浮层')
 assert.ok(clientText.includes('quickDispatch'), '胶囊浮层应有快速派活')
 assert.ok(clientText.includes('capsuleOpen'), '胶囊应有可点击提示文案')
 assert.ok(clientText.includes('const open = true') === false, '面板不应再引用 open 死变量')
+// 会话页胶囊浮层改版：CSS 自注入（不依赖设置页）+ 模态弹窗 + 关闭入口 + 能力小标签。
+const capsuleSrc = clientText.slice(clientText.indexOf('function makeCapsule('), clientText.indexOf('function makeMentionSource('))
+assert.ok(capsuleSrc.includes("h('style', null, css())"), '会话页胶囊必须自带 CSS，未打开设置页也要有样式')
+assert.ok(capsuleSrc.includes('dsh-fed-pop-mask') && capsuleSrc.includes('dsh-fed-pop-card'), '浮层应为遮罩模态弹窗')
+assert.ok(capsuleSrc.includes("e.key === 'Escape'"), '弹窗应支持 ESC 关闭')
 // 设置页重设：分类徽章 / 联机规则清单 / 概览卡 / 窄屏单列。
 assert.ok(clientText.includes('@media (max-width:420px)'), '设置页应有窄屏单列适配')
 assert.ok(clientText.includes('settingsRulesTitle'), '联机规则折叠头应只放短标题')
@@ -104,7 +109,11 @@ function loadPanel(React) {
     inject: (names, fn) => { fn({ effect: () => () => {}, inputTriggers: { registerSource: () => () => {} } }); return () => {} },
     slots: {
       inject: (key, fn) => { fn(); return () => {} },
-      register: (meta, comp) => { if (meta.id === 'dsh-federation') panel = comp; return () => {} },
+      register: (meta, comp) => {
+        if (meta.id === 'dsh-federation') panel = comp
+        if (meta.id === 'dsh-federation-status') panel.capsule = comp
+        return () => {}
+      },
     },
     on: () => () => {},
   }
@@ -152,6 +161,21 @@ function collect(node, out) {
   for (const k of ['unique', 'match', 'local', 'secret']) {
     assert.ok(o.kinds.includes(k), `应渲染 ${k} 分类徽章`)
   }
+}
+
+// 真正渲染会话页胶囊（open=true）：必须自带 <style>，且弹窗结构完整。
+{
+  const capsuleState = {
+    1: peers, 2: teamTasks, 3: true, 4: true, 5: 'peer-a', 6: '', 7: false, 8: null,
+  }
+  const panel = loadPanel(makeReact(capsuleState))
+  const capsule = panel.capsule
+  assert.equal(typeof capsule, 'function', '应注册会话页可点击胶囊组件')
+  const o = collect(capsule({}), { texts: [], tags: [], classes: [], kinds: [] })
+  assert.ok(o.tags.includes('style'), '会话页胶囊必须自带 <style>，不依赖设置页注入 CSS')
+  assert.ok(o.classes.includes('dsh-fed-pop-mask') && o.classes.includes('dsh-fed-pop-card'), '应渲染遮罩模态弹窗')
+  assert.ok(o.classes.includes('dsh-fed-pop-close') && o.classes.includes('dsh-fed-pop-cap'), '应渲染关闭按钮与能力小标签')
+  assert.ok(!o.classes.includes('dsh-fed-pop-h'), '不应残留旧的裸文本浮层头')
 }
 
 console.log('PASS panel-ux：面板只留设置页 + @回执时间 + 胶囊浮层 + 房间/文件工具 全部可证伪')

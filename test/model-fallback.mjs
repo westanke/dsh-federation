@@ -47,7 +47,13 @@ function makeCtx(behavior, traces) {
             if (m === 'timeout') throw new Error('agent-timeout')
           },
           abort() {},
-          session: { ownEvents() { return modeOf() === 'empty' ? [] : [assistantEvent('OK:' + current)] } },
+          session: { ownEvents() {
+            if (modeOf() === 'unknown-model') return [{ type: 'turn/end', data: {
+              reason: { kind: 'error', error: { code: 'UNKNOWN_MODEL',
+                message: 'pi-ai provider "workbuddy" has no configured model "hy4flash-free"' } },
+            } }]
+            return modeOf() === 'empty' ? [] : [assistantEvent('OK:' + current)]
+          } },
         }
       },
       abort() {},
@@ -140,6 +146,11 @@ async function testNoFallback() {
     { ok: false, code: 'runtime-error', creates: ['A'], selects: [] })
   // 派活会话强制 fed- 前缀（防显式 sessionId 绕过工具层守卫），续接仍保留原 id 语义
   assert.equal(r.traces.creates[0].id, 'fed-sess-1', '续接应保留原 id 并强制 fed- 前缀')
+
+  // 续接会话 + 首候选 UNKNOWN_MODEL（跨主机 modelChain 不一致）→ 同会话切下一个模型
+  await runCase('resume-unknown-model',
+    new Map([['A', 'unknown-model']]), chain, { sessionId: 'sess-unknown' },
+    { ok: true, creates: ['A'], selects: ['B'], text: 'OK:B', fallbackUsed: true, singleChunk: 1 })
 
   // 单次显式 params.model 覆盖：只用该模型，不读链
   await runCase('explicit',

@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
         capsuleOpen: 'Federated peers — click to view and dispatch',
         capsuleTitle: 'Online peers', capsuleHint: 'Pick a peer, type a task, dispatch. Or type @name in chat.',
         capsuleTask: 'Task to send to the peer agent',
+        capsuleSendTitle: 'Quick dispatch', close: 'Close',
         capsuleBar: 'Team', tasks: 'tasks',
         teamTitle: 'Smart team', teamHint: 'Roles are local notes on this host; not synced across nodes.',
         teamRole: 'Role', teamRolePlaceholder: 'e.g. Windows build host',
@@ -104,6 +105,7 @@ window.__ModuleLoader__.load({
         capsuleOpen: '联邦节点 — 点击查看并派活',
         capsuleTitle: '在线节点', capsuleHint: '选节点、填任务、派活；也可在会话里输入 @节点名 派活。',
         capsuleTask: '发给对端 agent 的任务',
+        capsuleSendTitle: '快速派活', close: '关闭',
         capsuleBar: '团队', tasks: '任务',
         teamTitle: '智能团队', teamHint: '角色与职责是【本机设置】，不跨节点同步。',
         teamRole: '角色', teamRolePlaceholder: '如 Windows 构建机',
@@ -273,16 +275,43 @@ window.__ModuleLoader__.load({
         'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);}',
         '.dsh-fed-team-status[data-status="ok"]{color:var(--dsw-alias-state-success-primary);}',
         '.dsh-fed-team-status[data-status="failed"]{color:var(--dsw-alias-state-error-primary);}',
-        // 点击胶囊展开的浮层：列节点 + 快速派活，定位在工具行下方，避免撑破输入框。
-        '.dsh-fed-pop{position:absolute;top:calc(100% + 6px);left:0;z-index:60;width:300px;',
-        'padding:10px;box-sizing:border-box;max-height:420px;overflow:auto;',
-        'background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);',
-        'border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);}',
-        '.dsh-fed-pop-h{font-weight:600;font-size:12px;color:var(--dsw-alias-label-primary);}',
-        '.dsh-fed-pop-peers{margin-top:6px;}',
-        '.dsh-fed-pop-peer{display:flex;align-items:center;gap:6px;padding:5px 7px;margin-bottom:4px;',
-        'border:1px solid var(--dsw-alias-border-l1);border-radius:7px;cursor:pointer;font-size:12px;}',
-        '.dsh-fed-pop-peer[data-sel="1"]{border-color:var(--dsw-alias-state-success-primary);}',
+        // 点击胶囊展开的模态弹窗：视口居中 + 遮罩 + 卡片，脱离工具行 overflow 限制。
+        '.dsh-fed-pop-mask{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;',
+        'padding:16px;box-sizing:border-box;background:rgba(0,0,0,.38);}',
+        '.dsh-fed-pop-card{width:min(520px,100%);max-height:min(80vh,760px);overflow:auto;box-sizing:border-box;',
+        'padding:16px;border-radius:14px;background:var(--dsw-alias-bg-layer-1);',
+        'border:1px solid var(--dsw-alias-border-l1);box-shadow:0 20px 56px rgba(0,0,0,.28);',
+        'color:var(--dsw-alias-label-primary);font-size:12px;}',
+        '.dsh-fed-pop-head{display:flex;align-items:center;gap:8px;margin-bottom:12px;}',
+        '.dsh-fed-pop-title{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary);}',
+        '.dsh-fed-pop-count{padding:1px 8px;border-radius:999px;font-size:10px;',
+        'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);}',
+        '.dsh-fed-pop-close{margin-left:auto;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;',
+        'padding:0;font-size:16px;line-height:1;cursor:pointer;color:var(--dsw-alias-label-secondary);',
+        'background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;}',
+        '.dsh-fed-pop-close:hover{color:var(--dsw-alias-label-primary);}',
+        '.dsh-fed-pop-sec{padding-top:10px;margin-top:10px;border-top:1px solid var(--dsw-alias-border-l1);}',
+        '.dsh-fed-pop-sec:first-of-type{padding-top:0;margin-top:0;border-top:none;}',
+        '.dsh-fed-pop-sec-h{display:flex;align-items:center;gap:6px;margin-bottom:7px;font-size:11px;font-weight:600;',
+        'color:var(--dsw-alias-label-secondary);}',
+        '.dsh-fed-pop-peer{display:flex;align-items:center;gap:8px;padding:9px 10px;margin-bottom:6px;',
+        'border:1px solid var(--dsw-alias-border-l1);border-radius:9px;cursor:pointer;',
+        'background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);}',
+        '.dsh-fed-pop-peer:hover{background:var(--dsw-alias-bg-layer-2);}',
+        '.dsh-fed-pop-peer[data-sel="1"]{border-color:var(--dsw-alias-state-success-primary);',
+        'box-shadow:inset 0 0 0 1px var(--dsw-alias-state-success-primary);}',
+        '.dsh-fed-pop-peer-name{font-weight:600;font-size:12px;word-break:break-all;}',
+        '.dsh-fed-pop-peer-id{font-size:10px;color:var(--dsw-alias-label-secondary);word-break:break-all;}',
+        '.dsh-fed-pop-caps{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;}',
+        '.dsh-fed-pop-cap{padding:1px 6px;border-radius:999px;font-size:10px;',
+        'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);}',
+        '.dsh-fed-pop-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px;}',
+        '.dsh-fed-pop-hint{font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary);margin-bottom:6px;}',
+        '.dsh-fed-pop-task{display:flex;gap:8px;align-items:baseline;padding:7px 0;font-size:11px;',
+        'border-top:1px solid var(--dsw-alias-border-l1);}',
+        '.dsh-fed-pop-task:first-of-type{border-top:none;}',
+        '.dsh-fed-pop-task-main{flex:1;min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word;}',
+        '.dsh-fed-pop-task-time{font-size:10px;color:var(--dsw-alias-label-secondary);white-space:nowrap;}',
         // 模型回退链：provider 分组多选 + 已选有序列表（顺序即回退优先级）。
         '.dsh-fed-mc-group{margin-bottom:6px;}',
         '.dsh-fed-mc-gname{font-size:11px;color:var(--dsw-alias-label-secondary);margin-bottom:2px;}',
@@ -952,6 +981,12 @@ window.__ModuleLoader__.load({
           const id = setInterval(refresh, 5000)
           return () => { alive = false; clearInterval(id) }
         }, [])
+        useEffect(() => {
+          if (!open) return
+          const onKey = e => { if (e.key === 'Escape') setOpen(false) }
+          window.addEventListener('keydown', onKey)
+          return () => window.removeEventListener('keydown', onKey)
+        }, [open])
         // 与面板头同语义：未启用=idle（灰，非告警）；在线有节点=success；在线无节点=idle。
         const state = !available ? 'idle' : (peers.length ? 'success' : 'idle')
         const send = async () => {
@@ -961,6 +996,8 @@ window.__ModuleLoader__.load({
           await quickDispatch(target, task, t, r => { setResult(r); setBusy(false); setTask('') })
         }
         return h('div', { className: 'dsh-fed-capwrap' },
+          // 会话页独立注入样式：未打开过设置页时胶囊与弹窗同样有完整外观。
+          h('style', null, css()),
           h('button', {
             type: 'button',
             className: variant === 'bar' ? 'dsh-fed-capsule dsh-fed-capsule-bar' : 'dsh-fed-capsule',
@@ -980,44 +1017,75 @@ window.__ModuleLoader__.load({
                 tasks.length
                   ? h('span', { className: 'dsh-fed-capsule-sep' }, ` · ${tasks.length}`)
                   : null)),
-          open && h('div', { className: 'dsh-fed-pop' },
-            h('div', { className: 'dsh-fed-pop-h' }, t.capsuleTitle),
-            peers.length === 0
-              ? h('div', { className: 'dsh-fed-muted', style: { marginTop: 6 } }, t.noPeers)
-              : h('div', { className: 'dsh-fed-pop-peers' }, peers.map(p =>
-                h('div', {
-                  key: p.id, className: 'dsh-fed-pop-peer', 'data-sel': target === p.id ? '1' : '0',
-                  onClick: () => setTarget(p.id),
-                },
-                  h('span', { className: 'dsh-fed-dot', 'data-state': p.online ? 'success' : 'idle' }),
-                  h('span', null, p.name || p.id),
-                  p.role ? h('span', { className: 'dsh-fed-role-badge' }, p.role) : null,
-                  h('span', { className: 'dsh-fed-muted', style: { marginLeft: 'auto' } },
-                    (p.capabilities || []).map(c => capLabel(c, t)).join(', '))))),
-            h('div', { className: 'dsh-fed-muted', style: { marginTop: 6 } }, t.capsuleHint),
-            h('textarea', {
-              className: 'dsh-fed-ta', value: task, 'aria-label': t.prompt,
-              placeholder: t.capsuleTask, onChange: e => setTask(e.target.value),
-              style: { minHeight: 44, marginTop: 4 },
-            }),
-            h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+          open && h('div', {
+            className: 'dsh-fed-pop-mask',
+            onClick: () => setOpen(false),
+          }, h('div', {
+            className: 'dsh-fed-pop-card', role: 'dialog', 'aria-modal': 'true',
+            'aria-label': t.capsuleTitle,
+            onClick: e => e.stopPropagation(),
+          },
+            h('div', { className: 'dsh-fed-pop-head' },
+              h('span', { className: 'dsh-fed-dot', 'data-state': state, 'aria-hidden': 'true' }),
+              h('span', { className: 'dsh-fed-pop-title' }, t.capsuleTitle),
+              h('span', { className: 'dsh-fed-pop-count' }, `${peers.length} ${t.online}`),
               h('button', {
-                className: 'dsh-fed-btn', disabled: busy || !target || !task.trim(),
-                onClick: send,
-              }, busy ? t.sending : t.send)),
-            result && h('div', {
-              className: 'dsh-fed-out', 'data-ok': result.ok ? '1' : '0', style: { marginTop: 6 },
-            }, [
-              `${result.ok ? t.ok : t.fail}: ${result.text}`,
-              result.receipt ? h('div', { className: 'dsh-fed-muted' }, result.receipt) : null,
-            ]),
-            h('div', { className: 'dsh-fed-team-h', style: { marginTop: 8 } }, t.teamTasksTitle),
-            tasks.slice(0, 5).map(task =>
-              h('div', { key: task.callId, className: 'dsh-fed-team-task' },
-                h('span', { className: 'dsh-fed-team-status', 'data-status': task.status },
-                  task.status === 'ok' ? t.teamStatusOk : (task.status === 'failed' ? t.teamStatusFailed : t.teamStatusRunning)),
-                h('span', { className: 'dsh-fed-team-task-main' },
-                  `${task.peer || ''}${task.role ? ` (${task.role})` : ''} · ${String(task.text || '').slice(0, 80)}`)))))
+                type: 'button', className: 'dsh-fed-pop-close', title: t.close,
+                'aria-label': t.close, onClick: () => setOpen(false),
+              }, '×')),
+            h('div', { className: 'dsh-fed-pop-sec' },
+              h('div', { className: 'dsh-fed-pop-sec-h' }, t.capsuleTitle),
+              peers.length === 0
+                ? h('div', { className: 'dsh-fed-pop-hint' }, t.noPeers)
+                : h('div', null, peers.map(p =>
+                  h('div', {
+                    key: p.id, className: 'dsh-fed-pop-peer', 'data-sel': target === p.id ? '1' : '0',
+                    onClick: () => setTarget(p.id),
+                  },
+                    h('span', { className: 'dsh-fed-dot', 'data-state': p.online ? 'success' : 'idle' }),
+                    h('div', { style: { flex: 1, minWidth: 0 } },
+                      h('div', { className: 'dsh-fed-pop-peer-name' },
+                        p.name || p.id,
+                        p.role ? h('span', { className: 'dsh-fed-role-badge' }, p.role) : null),
+                      p.id && p.name ? h('div', { className: 'dsh-fed-pop-peer-id' }, p.id) : null,
+                      h('div', { className: 'dsh-fed-pop-caps' },
+                        (p.capabilities || []).map(c => h('span', {
+                          key: c, className: 'dsh-fed-pop-cap',
+                        }, capLabel(c, t))))))))),
+            h('div', { className: 'dsh-fed-pop-sec' },
+              h('div', { className: 'dsh-fed-pop-sec-h' }, t.capsuleSendTitle),
+              h('div', { className: 'dsh-fed-pop-hint' }, t.capsuleHint),
+              h('textarea', {
+                className: 'dsh-fed-ta', value: task, 'aria-label': t.prompt,
+                placeholder: t.capsuleTask, onChange: e => setTask(e.target.value),
+                style: { minHeight: 72, marginTop: 0 },
+              }),
+              h('div', { className: 'dsh-fed-pop-actions' },
+                h('button', {
+                  className: 'dsh-fed-btn', disabled: busy || !target || !task.trim(),
+                  onClick: send,
+                }, busy ? t.sending : t.send)),
+              result && h('div', {
+                className: 'dsh-fed-out', 'data-ok': result.ok ? '1' : '0', style: { marginTop: 8 },
+              }, [
+                `${result.ok ? t.ok : t.fail}: ${result.text}`,
+                result.receipt ? h('div', { className: 'dsh-fed-muted' }, result.receipt) : null,
+              ])),
+            h('div', { className: 'dsh-fed-pop-sec' },
+              h('div', { className: 'dsh-fed-pop-sec-h' },
+                t.teamTasksTitle,
+                h('span', { className: 'dsh-fed-pop-count' }, String(tasks.length))),
+              tasks.length === 0
+                ? h('div', { className: 'dsh-fed-pop-hint' }, t.teamTasksEmpty)
+                : tasks.slice(0, 6).map(item =>
+                  h('div', { key: item.callId, className: 'dsh-fed-pop-task' },
+                    h('span', { className: 'dsh-fed-team-status', 'data-status': item.status },
+                      item.status === 'ok' ? t.teamStatusOk : (item.status === 'failed' ? t.teamStatusFailed : t.teamStatusRunning)),
+                    h('span', { className: 'dsh-fed-pop-task-main' },
+                      `${item.peer || ''}${item.role ? ` (${item.role})` : ''} · ${String(item.text || '').slice(0, 90)}`),
+                    item.endedAtText || item.startedAtText
+                      ? h('span', { className: 'dsh-fed-pop-task-time' }, item.endedAtText || item.startedAtText)
+                      : null))))))
       }
       return StatusCapsule
     }

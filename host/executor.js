@@ -153,44 +153,73 @@ export function deniedToolsFor(allowedEffects) {
  * 两者皆不可用则无条件返回 degraded=true，由 executor 对所有授权（含 full）
  * 收敛为 capability-forbidden 并写审计；allowGuardDegradation:true 才允许放宽。
  */
+const GUARD_ERROR_MAX = 120
+
+/** 守卫异常脱敏摘要：剥离宿主绝对路径与长随机串，不回显路径/凭据。 */
+function guardErrorDetail(err) {
+  let text = ''
+  try {
+    text = err && typeof err.message === 'string' ? err.message : String(err ?? '')
+  } catch { return 'unknown-error' }
+  text = text
+    .replace(/[A-Za-z]:\\[^\s"'`,;)]+/g, '<path>')
+    .replace(/(^|[\s"'`,;:=([{])\/[^\s"'`,;)}\]]+/g, '$1<path>')
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, '<redacted>')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return 'unknown-error'
+  return text.length > GUARD_ERROR_MAX ? `${text.slice(0, GUARD_ERROR_MAX)}…` : text
+}
+
 export function installFedExecutionGuards(agent, allowedEffects, { allowGuardDegradation = false } = {}) {
   const actx = agent?.ctx
   const deny = deniedToolsFor(allowedEffects)
   const denySet = new Set(deny)
+  const diagnostics = []
   const suppress = () => {
     for (const name of FED_SUPPRESSED_SECTIONS) {
       try { actx.systemPrompt?.section?.({ name, order: 0, text: () => '' }) } catch { /* 引导段缺席容错 */ }
     }
   }
-  const restrict = actx?.tools?.restrict
-  const guard = actx?.tools?.guard
-  const probe = { restrict: typeof restrict === 'function', guard: typeof guard === 'function' }
+  // 必须通过 actx.tools 保留 receiver：Cordis createTraceable 的 createShadowMethod
+  // 依赖 this 提供 agent scope ctx（dsh-tools 的 restrict 读 this.ctx、guard 读 this.guards）；
+  // 解构后裸调会 this===undefined 抛 TypeError，导致 M9 fail-closed 双向自锁（0.0.34 实测）。
+  const tools = actx?.tools
+  const probe = { restrict: typeof tools?.restrict === 'function', guard: typeof tools?.guard === 'function' }
   const installGuard = () => {
-    if (typeof guard !== 'function') return false
+    if (!probe.guard) return false
     try {
-      guard(exec => denySet.has(exec?.name) ? 'federation dispatch guard: tool denied by allowedEffects' : undefined)
+      tools.guard(exec => denySet.has(exec?.name) ? 'federation dispatch guard: tool denied by allowedEffects' : undefined)
       return true
-    } catch { return false }
+    } catch (err) {
+      diagnostics.push(`guard-threw: ${guardErrorDetail(err)}`)
+      return false
+    }
   }
-  if (typeof restrict === 'function') {
+  if (probe.restrict) {
     try {
       // M6：内核 tools.restrict 禁止命名 PTC 保留入口 run_code（否则整次 restrict 抛错）；
       // 从 restrict 禁单剔除，再叠加执行期 guard 用完整 deny 拦 run_code。
-      restrict({ deny: deny.filter(name => name !== 'run_code') })
+      tools.restrict({ deny: deny.filter(name => name !== 'run_code') })
       installGuard()
       suppress()
-      return { installed: true, degraded: false, reason: '', probe }
-    } catch { /* restrict 不可用时继续尝试 guard 兜底 */ }
+      return { installed: true, degraded: false, reason: '', probe, diagnostics }
+    } catch (err) {
+      // restrict 抛错不直接判死：继续尝试 guard 兜底，同时保留脱敏异常供诊断。
+      diagnostics.push(`restrict-threw: ${guardErrorDetail(err)}`)
+    }
   }
   if (installGuard()) {
     suppress()
-    return { installed: true, degraded: false, reason: 'tools.guard fallback', probe }
+    return { installed: true, degraded: false, reason: 'tools.guard fallback', probe, diagnostics }
   }
   const reason = 'tools.restrict and tools.guard unavailable'
   return {
     installed: false, degraded: true,
     reason: allowGuardDegradation ? `${reason} (allowed)` : reason,
     probe,
+    diagnostics,
   }
 }
 
@@ -449,7 +478,18 @@ export function createAgentExecutor(ctx, options = {}) {
     // 首轮 / 降级 / create 失败重建：用同一个 sessionId 建 agent，绝不新开会话。
     if (!state.agent) {
       try {
-        state.agent = await ctx.agentLoop.create(state.sessionId, modelSelection, meta)
+        try {
+          state.agent = await ctx.agentLoop.create(state.sessionId, modelSelection, meta)
+        } catch (err) {
+          // 0.0.27 autoResumeSession 复用最近 fed- 会话，但该 ID 在对端内核持久化会话表里
+          // 可能已存在（如重启后会话仍在），agentLoop.create 是新建语义会抛
+          // `session "<id>" already exists`，导致入站全断。降级为同前缀新会话一次。
+          if (!String(err?.message || '').includes('already exists')) throw err
+          const fresh = `fed-${randomUUID()}`
+          state.agent = await ctx.agentLoop.create(fresh, modelSelection, meta)
+          state.sessionId = fresh
+          state.sessionRecreated = true
+        }
         // 把链挂到 agent，工具层派活时读它续传；挂不上（冻结对象）只降级，不影响主流程。
         try { state.agent.federationVia = state.via.slice() } catch { /* 降级 */ }
         // 派活会话屏蔽内核引导段 + 隐藏/禁用续跑与再派活工具（A1/A2 硬守卫）。
@@ -459,24 +499,39 @@ export function createAgentExecutor(ctx, options = {}) {
           onGuardState?.({
             installed: guard.installed, degraded: guard.degraded,
             reason: guard.reason, probe: guard.probe,
+            diagnostics: guard.diagnostics,
             allowedEffects: fedAllowedEffects, allowed: allowGuardDegradation === true,
             at: new Date().toISOString(),
           })
         } catch { /* 状态采集容错 */ }
         if (guard.degraded) {
-          try { onGuardFailure?.('fed-guard-degraded', { reason: guard.reason, allowedEffects: fedAllowedEffects }) } catch { /* 审计容错 */ }
+          try {
+            onGuardFailure?.('fed-guard-degraded', {
+              reason: guard.reason, allowedEffects: fedAllowedEffects, diagnostics: guard.diagnostics,
+            })
+          } catch { /* 审计容错 */ }
           if (!allowGuardDegradation) {
+            const detailDiag = guard.diagnostics?.length ? `（${guard.diagnostics.join('；')}）` : ''
+            const detail = `派活会话硬守卫不可用：${guard.reason}${detailDiag}；升级对端 DSH 内核，或在其设置面板显式开启 allowGuardDegradation`
             return {
               outcome: {
                 ok: false, code: 'capability-forbidden',
-                detail: `派活会话硬守卫不可用：${guard.reason}；升级对端 DSH 内核，或在其设置面板显式开启 allowGuardDegradation`,
+                detail: detail.length > 400 ? `${detail.slice(0, 399)}…` : detail,
               },
               retryable: false,
             }
           }
         }
-      } catch {
-        return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
+      } catch (err) {
+        // 不吞异常：脱敏 detail 经 invoke-done → 派活方回执与结果表透出，
+        // 否则 create 失败与模型失败都是裸 runtime-error，无法取证（2026-12-26）。
+        return {
+          outcome: {
+            ok: false, code: 'runtime-error',
+            detail: `agent-create-failed: ${guardErrorDetail(err)}`,
+          },
+          retryable: true,
+        }
       }
       installGoalGuard(state)
     }
@@ -529,13 +584,50 @@ export function createAgentExecutor(ctx, options = {}) {
 
       const events = typeof agent.session?.ownEvents === 'function' ? agent.session.ownEvents() : []
       const text = extractAssistantText(events)
-      if (!text) return { outcome: { ok: false, code: 'runtime-error' }, retryable: true }
+      if (!text) {
+        // 只带事件总数与最近事件类型名（固定枚举，不含正文/路径），用于区分
+        // 「agent 未执行 (events=0)」与「事件结构不匹配 extractAssistantText」。
+        const types = []
+        for (let i = events.length - 1; i >= 0 && types.length < 12; i--) {
+          const t = events[i]?.type ?? events[i]?.data?.type
+          if (typeof t === 'string') types.push(t)
+        }
+        // 内核 kick() 的 catch 只 dispatch.emit("agent/error") 而不 append 到 session，
+        // 真正的模型/请求失败原因在 turn/end.data.reason 里，脱敏后带出供定位。
+        let reasonText = ''
+        for (let i = events.length - 1; i >= 0; i--) {
+          if ((events[i]?.type ?? events[i]?.data?.type) !== 'turn/end') continue
+          const reason = events[i]?.data?.reason
+          if (reason && typeof reason === 'object') {
+            const kind = typeof reason.kind === 'string' ? reason.kind : ''
+            const code = typeof reason.error?.code === 'string' ? reason.error.code : ''
+            const msg = typeof reason.error?.message === 'string' ? guardErrorDetail(reason.error.message) : ''
+            reasonText = `, reason=${kind}${code ? `:${code}` : ''}${msg ? ` (${msg})` : ''}`
+          } else if (typeof reason === 'string' && reason) {
+            reasonText = `, reason=${guardErrorDetail(reason)}`
+          }
+          break
+        }
+        return {
+          outcome: {
+            ok: false, code: 'runtime-error',
+            detail: `empty-assistant-text: events=${events.length}, last=[${types.join(',')}]${reasonText}`,
+          },
+          retryable: true,
+        }
+      }
       return { outcome: { ok: true, result: { text, sessionId: agent.id } }, retryable: false }
     } catch (err) {
       const code = err?.message === 'agent-timeout' ? 'timeout'
         : err?.message === 'agent-cancelled' ? 'cancelled' : 'runtime-error'
       // 只有 runtime-error（模型调用失败）可回退；timeout/cancelled 不回退。
-      return { outcome: { ok: false, code }, retryable: code === 'runtime-error' }
+      return {
+        outcome: {
+          ok: false, code,
+          ...(code === 'runtime-error' ? { detail: `agent-run-failed: ${guardErrorDetail(err)}` } : {}),
+        },
+        retryable: code === 'runtime-error',
+      }
     }
   }
 
@@ -645,6 +737,14 @@ export function createAgentExecutor(ctx, options = {}) {
             allowGuardDegradation: options.allowGuardDegradation === true,
           })
           lastOutcome = outcome
+          // 续接会话默认只用第 1 个候选；但跨主机 modelChain 不一致时第 1 个候选可能在
+          // 对端内核根本不存在（turn/end.reason = error:UNKNOWN_MODEL），此时允许沿
+          // fallbackChain 在同一会话切下一个模型（select，不新建会话），普通失败仍不回退。
+          if (resumeSessionId && i === 0 && !outcome.ok
+            && String(outcome.detail || '').includes('UNKNOWN_MODEL')
+            && fallbackChain.length > 1) {
+            candidates = fallbackChain.slice()
+          }
           if (outcome.ok) {
             // 只在成功时 emit 正文（失败尝试不 emit，避免重复内容）。
             const text = outcome.result.text
@@ -680,6 +780,7 @@ export function createAgentExecutor(ctx, options = {}) {
                 contextChars: contextText.length,
                 resumed: !!resumeSessionId,
                 sameSession: true,
+                ...(state.sessionRecreated ? { sessionRecreated: true } : {}),
                 ...(i > 0 ? {
                   fallbackUsed: true,
                   attemptedModels: candidates.slice(0, i + 1).map(c => `${c.provider}/${c.model}`),

@@ -1164,6 +1164,7 @@ export function apply(ctx, config = {}) {
         ...(result.acceptance ? { acceptance: result.acceptance } : {}),
         ...(result.reloadInterrupted ? { reloadInterrupted: true } : {}),
         ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
+        ...(typeof result.detail === 'string' ? { detail: result.detail } : {}),
       }
       : {
         ok: true,
@@ -1190,6 +1191,7 @@ export function apply(ctx, config = {}) {
       ...(result.missing ? { missing: result.missing } : {}),
       ...(result.acceptance ? { acceptance: result.acceptance } : {}),
       ...(result.transportFallback ? { transportFallback: result.transportFallback } : {}),
+      ...(typeof result.detail === 'string' ? { detail: result.detail } : {}),
     }
     return entry
   }
@@ -1311,6 +1313,7 @@ export function apply(ctx, config = {}) {
               acceptance: { type: 'object' },
               missing: { type: 'array', items: { type: 'string' } },
               capabilityDegraded: { type: 'array', items: { type: 'string' } },
+              detail: { type: 'string' },
               resumed: { type: 'boolean' },
               resumedFromCallId: { type: 'string' },
               remoteStartedAt: { type: 'string' },
@@ -1330,13 +1333,13 @@ export function apply(ctx, config = {}) {
                   ? 'dispatch peer-offline: 目标当前不在线，任务可能仍在途/排队；结果可经 federation_result 查询，勿直接重派'
                   : value?.status === 'reload-interrupted'
                     ? 'dispatch reload-interrupted: 插件重载中断在途任务，已落盘；重载后查 federation_result，勿直接重派'
-                    : value?.code === 'unsupported-capability'
-                      ? `dispatch unsupported-capability: 对端缺少能力位 ${(value.missing || []).join('、')}；可改用严格模式前的能力或升级对端`
-                      : value?.code === 'acceptance-incomplete'
-                        ? `dispatch acceptance-incomplete: 验收字段缺失 ${(value.missing || []).join('、')}，任务未完成`
-                        : `dispatch failed: ${value?.code ?? 'unknown'}`}${value?.startedAtText || value?.endedAtText
+                      : value?.code === 'unsupported-capability'
+                        ? `dispatch unsupported-capability: 对端缺少能力位 ${(value.missing || []).join('、')}；可改用严格模式前的能力，或在对端核对 /federation/diagnostics 的 dispatchGuard`
+                        : value?.code === 'acceptance-incomplete'
+                          ? `dispatch acceptance-incomplete: 验收字段缺失 ${(value.missing || []).join('、')}，任务未完成`
+                          : `dispatch failed: ${value?.code ?? 'unknown'}`}${value?.startedAtText || value?.endedAtText
                 ? `\n[派活回执] 开始于 ${value.startedAtText || value.startedAt || '?'} · 完成于 ${value.endedAtText || value.endedAt || '?'}`
-                : ''}`,
+                : ''}${value?.detail ? `\n[失败原因] ${value.detail}` : ''}`,
           }],
         },
         async execute(args, exec) {
@@ -1494,6 +1497,7 @@ export function apply(ctx, config = {}) {
               ...(res.missing ? { missing: res.missing } : {}),
               ...(res.acceptance ? { acceptance: res.acceptance } : {}),
               ...(res.reloadInterrupted ? { reloadInterrupted: true } : {}),
+              ...(typeof res.detail === 'string' ? { detail: res.detail } : {}),
             }
         },
       }))
@@ -1526,10 +1530,10 @@ export function apply(ctx, config = {}) {
           render: (_args, value) => [{
             type: 'text',
             text: value?.ok
-              ? (value.results?.length
-                ? value.results.map(r => {
-                  const full = String(r.text ?? '')
-                  const snippet = full.length > 200 ? `${full.slice(0, 200)}…(${full.length} 字，全文见 resultPath)` : full
+                  ? (value.results?.length
+                    ? value.results.map(r => {
+                      const full = String(r.text ?? '') || String(r.detail ?? '')
+                      const snippet = full.length > 200 ? `${full.slice(0, 200)}…(${full.length} 字，全文见 resultPath)` : full
                   return `- ${r.callId} [${r.status}] ${r.code ?? ''} ${r.fullText ? full : snippet} · 完成于 ${r.endedAtText || r.endedAt || '?'}${r.resultPath ? ` · ${r.resultPath}` : ''}`
                 }).join('\n')
                 : '(暂无派活结果)')
@@ -2348,8 +2352,10 @@ export function apply(ctx, config = {}) {
         const probeText = `内核探测 restrict=${probe.restrict ? '有' : '无'} / guard=${probe.guard ? '有' : '无'}（宿主沙箱，仅供诊断；执行期以 agent.ctx.tools 为准）`
         if (guardState.degraded === true || degradedCount > 0) {
           const reason = guardState.reason || 'tools.restrict and tools.guard unavailable'
+          const diagDetails = Array.isArray(guardState.diagnostics) ? guardState.diagnostics : []
+          const diagText = diagDetails.length ? `；异常：${diagDetails.join('；')}` : ''
           add('dispatchGuard', 'warn',
-            `派活会话硬守卫缺席（${degradedCount} 次；${reason}；${probeText}），${allowGuardDegradation ? '已降级为仅 prompt 约束' : '已 fail-closed'}`,
+            `派活会话硬守卫缺席（${degradedCount} 次；${reason}${diagText}；${probeText}），${allowGuardDegradation ? '已降级为仅 prompt 约束' : '已 fail-closed'}`,
             allowGuardDegradation
               ? '已开启 allowGuardDegradation，仅受 prompt 约束'
               : '升级 DSH 内核以恢复硬守卫，或在设置面板开启 allowGuardDegradation（降低强制力）')

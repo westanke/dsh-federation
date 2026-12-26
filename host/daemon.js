@@ -58,6 +58,22 @@ const sanitizeHelloText = (value, max = 64) => {
   return value.replace(/[^\w.\-一-龥 ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
+/** 内部异常脱敏摘要：剥离宿主绝对路径与长随机串，绝不进回执泄露路径（与 executor 同口径）。 */
+const errorDetail = err => {
+  let text = ''
+  try { text = err && typeof err.message === 'string' ? err.message : String(err ?? '') }
+  catch { return 'unknown-error' }
+  text = text
+    .replace(/[A-Za-z]:\\[^\s"'`,;)]+/g, '<path>')
+    .replace(/(^|[\s"'`,;:=([{])\/[^\s"'`,;)}\]]+/g, '$1<path>')
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, '<redacted>')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return 'unknown-error'
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text
+}
+
 const sanitizeHelloEnv = env => {
   if (!env || typeof env !== 'object' || Array.isArray(env)) return undefined
   const out = {}
@@ -444,7 +460,7 @@ export class FederationDaemon {
       ...(request.params === undefined ? {} : { params: request.params }),
     }
     void this.transport.send(request.target, envelope).catch(() => {
-      finish({ ok: false, code: 'runtime-error' })
+      finish({ ok: false, code: 'runtime-error', detail: 'transport-send-failed' })
     })
   }
 
@@ -1040,6 +1056,7 @@ export class FederationDaemon {
           ...(framed.missing ? { missing: framed.missing } : {}),
           ...(framed.acceptance ? { acceptance: framed.acceptance } : {}),
           ...(framed.reloadInterrupted ? { reloadInterrupted: true } : {}),
+          ...(typeof framed.detail === 'string' ? { detail: framed.detail.slice(0, 400) } : {}),
         }
       if (pending !== undefined && pending.target === from) {
         pending.resolve(value)
@@ -1231,13 +1248,14 @@ export class FederationDaemon {
           ? (result.result === undefined ? {} : { result: result.result })
           : { code: result.code, ...timeOnFailure, ...failureExtra }),
       })
-    } catch {
-      const value = { ok: false, code: 'runtime-error' }
+    } catch (err) {
+      const detail = `invoke-internal-error: ${errorDetail(err)}`
+      const value = { ok: false, code: 'runtime-error', detail }
       if (key) { this.idem.settle(key, value, from); this.flushInflightWaiters(key) }
       this.#rememberSettled(request.callId, value, from)
       reply({
         v: 1, t: 'invoke-done', from: this.identity.id, callId: request.callId,
-        ok: false, code: 'runtime-error',
+        ok: false, code: 'runtime-error', detail,
       })
     } finally {
       this.runningInbound.delete(request.callId)

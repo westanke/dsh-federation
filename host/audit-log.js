@@ -47,6 +47,8 @@ export class AuditLog {
         ...(detail.peer ? { peer: String(detail.peer) } : {}),
         ...(detail.callId ? { callId: String(detail.callId) } : {}),
         ...(detail.reason ? { reason: String(detail.reason) } : {}),
+        ...(Array.isArray(detail.diagnostics) && detail.diagnostics.length
+          ? { diagnostics: detail.diagnostics.map(String).slice(0, 8) } : {}),
       })}\n`
       appendFileSync(this.file, line, 'utf8')
       this.trim()

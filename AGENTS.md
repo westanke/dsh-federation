@@ -87,9 +87,16 @@ npm publish                     # 发版（需用户明确同意）
 - 仓库无 `pnpm check`；`node --check` + e2e + `npm pack --dry-run` 就是三道门。
 - **禁止往 `/tmp` 写文件**（用户铁律）。落盘默认工作区 `federation-files` / `var/`。
 
-### 2.5 开工口径：先 issue，再动手（借鉴 dsh-remote-bridge §2.5）
+### 2.5 开工口径：先取证 → 再 issue → 再动手（借鉴 dsh-remote-bridge §2.5）
 
 **改 bug、加新功能之前，先在仓库开一条 issue，然后再写代码。**
+
+**铁律：没有新证据，不许改代码、不许发新版本。** 取证是开工第一步，先于 issue：
+
+1. 先拿真实运行态证据：复现命令/日志、失败回执全文、对端诊断页、真实入口或真机现象；区分「观察到」「推断」「未验证」，禁止把推断写成结论。
+2. 跨主机问题必须取到**接活端**的证据（`/federation/diagnostics` 完整文案、真实异常原因），不能只看派活端的固定码就改守卫逻辑。
+3. 取证脚本/替身本身也要验证：如果报错可能来自自建 harness 而非真实内核，先排除假证据再据此改代码（见 §6「没取证就改守卫 = 盲发版本」）。
+4. 同一问题连发两版仍未解决时，停止发版、回到取证；拿到能证伪根因的新证据后才允许下一版。
 
 - issue 里写清四件事：①现象或需求；②影响面（动的是联邦帧 / REST 管理面 / 传输 / 鉴权 / 文件 / 面板哪一处，影响谁）；③打算怎么做；④怎么验（跑哪几套 `test/*.mjs`、真机怎么确认）。**不给方案的 issue 不算数**——它是给自己看的工单，不是祈使句。
 - 可豁免：纯文档订正、纯格式调整、单行注释级修复。判据是**这次改动会不会改变用户可见行为或对外契约**（帧格式、配置字段、文件传输、面板呈现、REST 端点），会才需要 issue。
@@ -226,6 +233,14 @@ test/*.mjs               ← e2e（17 套）
 - `诊断别只信 audit.read + 守卫缺席要写进 hello 能力位` — `auditLogDir` 留空时 `AuditLog` 既不缓冲也不落盘，`/federation/diagnostics` 若只读 `audit.read({event:'fed-guard-degraded'})` 会把 M9 fail-closed 报成假 `ok`；守卫探测结果与降级次数必须常驻内存并直读。内核缺 `tools.restrict`/`tools.guard` 时还须在 hello 不宣告 `dispatch-guard-v1`，派活方前置拒绝 `unsupported-capability` 并带修复指引，不再白建 agent 拿模糊 `capability-forbidden`。回归 `test/dispatch-guard-diagnostics.mjs` + `test/capabilities.mjs`。
 - `跨主机 authToken 别硬编码默认值，也别让用户手填` — 私密会合仓 token 已由 `loadToken()` 自动读取；0.0.31 起 `host/crypto.js` 的 `deriveAuthToken(source, scope)` 用 HKDF-SHA256 单向派生帧 authToken，两端共享同一私密会合 token 即自动一致、免手填且无法反推 gitToken。显式 `authToken` 优先，无私密仓 token 仍 fail-closed；诊断与配置只报 `authTokenSource` 类别，不回显明文。回归 `test/auth-token-derivation.mjs`。
 - `cordis 未注入属性不能用可选链` — `ctx.tools?.restrict` 在 cordis 上仍会抛 `cannot get property "tools" without inject`，`apply()` 阶段直接激活失败；必须用 `try { ctx.get('tools') } catch {}` 安全取服务（与 `ctx.get('workingDirectory')` 同口径）。回归 `test/dispatch-guard-diagnostics.mjs` 第 5 组。
+- `守卫 catch 吞异常 = 诊断盲区` — `installFedExecutionGuards` 的 `restrict()` / `guard()` catch 不可空吞；用 `guardErrorDetail()` 脱敏收集 `restrict-threw:` / `guard-threw:`，经 `onGuardState` / `onGuardFailure` / fail-closed `detail`（≤400 字）与 `/federation/diagnostics` 透出；派活方 `host/daemon.js` 接收 `invoke-done` 失败帧也须透传 `detail` 并在 `federation_dispatch` / `federation_result` 渲染，否则只回固定码导致盲改。固定 `reason` 与 fail-closed 不变、不回显宿主绝对路径。回归 `test/dispatch-guard-diagnostics.mjs` 第 7/8 组。
+- `没取证就改守卫 = 盲发版本` — 跨主机派活失败时，先看接活端 `/federation/diagnostics` 完整文案与真实异常、区分观察到/推断/未验证；自建 harness 报的异常须先排除替身假证据（如绕过 cordis `createTraceable` 的 `ctx.tools` 绑定）再据此改代码。同一问题连发两版未解即停发回取证，无新证据不许发版。
+- `守卫方法解构丢失 this 绑定` — `installFedExecutionGuards` 必须 `tools.restrict(...)` / `tools.guard(...)` 保留 receiver，禁止 `const restrict = actx.tools.restrict` 解构裸调；Cordis `createTraceable` 的 `createShadowMethod` 靠 `this` 提供 agent scope ctx，`dsh-tools` 的 `restrict` 读 `this.ctx`、`guard` 读 `this.guards`，解构即 `this===undefined` 抛 TypeError → M9 fail-closed 双向自锁。审计 `AuditLog.record` 须落 `diagnostics` 否则异常被丢。回归 `test/dispatch-guard-diagnostics.mjs` 第 9/10 组。
+- `executor 异常空吞 = runtime-error 盲区` — `agentLoop.create` catch、空正文、run 异常三处必须带脱敏 `detail`（`agent-create-failed:` / `empty-assistant-text` / `agent-run-failed:`），复用 `guardErrorDetail()` 不回显宿主绝对路径；daemon 与工具层已透传 `detail`，executor 不补则跨主机失败原因全丢。回归 `test/dispatch-guard-diagnostics.mjs` 第 11 组。
+- `daemon onInvoke 空吞 = 裸 runtime-error` — `host/daemon.js` 的 `onInvoke` catch 与 `transport.send` catch 同样必须带脱敏 `detail`（`invoke-internal-error:` / `transport-send-failed`），否则 executor 外层或 daemon 内部异常进不了 `invoke-done` 帧；回归 `test/dispatch-guard-diagnostics.mjs` 第 12 组。
+- `invoke() 失败 entry 丢 detail` — `index.js` 的 `invoke()` 失败 `entry`（写结果表）与 `!ok return` 两处都必须带 `result.detail`，否则对端 `invoke-done` 与 daemon 层透传全被本机截断；只测 daemon 层与 schema/render 字符串会假绿。回归 `test/dispatch-guard-diagnostics.mjs` 第 8 组断言两处透传。
+- `autoResumeSession 撞已存在 session` — `executor.js` 用 `agentLoop.create` 是新建语义，复用 `federation-sessions.json` 的 `fed-` ID 若在对端持久化会话表已存在会抛 `session "<id>" already exists` 导致入站全断；捕获后降级新建同前缀会话一次并标 `sessionRecreated:true`。回归 `test/dispatch-guard-diagnostics.mjs` 第 13 组。
+- `续接会话 UNKNOWN_MODEL 无回退` — 跨主机 `modelChain` 不一致时续接会话只取首候选（`executor.js:704`），若该模型在对端内核未配置会 `error:UNKNOWN_MODEL` 导致空正文全断；仅对 `UNKNOWN_MODEL` 特例允许同会话 `model.select` 沿 `fallbackChain` 切下一个，普通失败仍不回退。`turn/end.data.reason` 脱敏摘要用于定位（`agent/error` 只 emit 不落 session）。回归 `test/model-fallback.mjs` 的 `resume-unknown-model`。
 
 ---
 

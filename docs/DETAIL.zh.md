@@ -6,7 +6,7 @@
 
 配置方法见[技术参考](TECHNICAL.md)的「配置字段」一节：两端各设唯一 peerId，两端必须一致的项（共享密钥 / 传输模式 / 会合方式 / 房间码 / Git 平台与仓库）对齐，本机项（端口 / 名单）各自设置，一端填 dialHost/dialPort 主动拨号，并指定本机执行对端任务的 provider/model。面板顶部有整段「联机规则」人话说明，每个字段按【每台唯一】/【两端一致】/【本机设置】/【本机凭据】标注。关闭插件后该 tab 消失，其余页面不受影响。
 
-> **为什么入口是插件页 tab、状态胶囊分两处显示**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在设置面板放 root scope 的 `plugins.tab`（插件页独立 tab），不受会话切换影响。状态胶囊按用户要求分两处显示：输入框工具行 `conversation.input.left`（模型选择器之前）放**可点击**精简胶囊（状态点 + 纯节点数）——点开浮层列出在线节点、选节点填任务即可快速派活，回执带「开始于/完成于」绝对时间；输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」，纯展示）。两处共用同一份在线数据，新会话重建最多丢这个快捷入口；`@派活` source 与 `federation_dispatch/room/file` 工具都在 root scope，退不丢。详见 `调查报告/` 下相关记录。
+> **为什么入口是插件页 tab、状态胶囊分两处显示**：早期版本把入口注入会话级 `conversation.composer.dock` 槽位；新开会话时该槽位的声明重建，插件注册的 entry 会丢失，导致「新会话看不到联邦入口」。现在设置面板放 root scope 的 `plugins.tab`（插件页独立 tab），不受会话切换影响。状态胶囊按用户要求分两处显示：输入框工具行 `conversation.input.left`（模型选择器之前）放**可点击**精简胶囊（状态点 + 纯节点数）——点开浮层列出在线节点、选节点填任务即可快速派活，回执带「开始于/完成于」绝对时间；输入框下方状态条 `conversation.composer.dock` 放原版（状态点 + 「联邦网络 · N 节点」，纯展示）。两处共用同一份在线数据，新会话重建最多丢这个快捷入口；`@派活` source 与 `federation_dispatch/room/file` 工具都在 root scope，退不丢。胶囊自身注入 CSS，不依赖设置页；浮层是视口居中的模态弹窗（遮罩 + 卡片 + 关闭按钮 + ESC / 点遮罩关闭），分区呈现节点、派活、回执与任务板。详见 `调查报告/` 下相关记录。
 
 `transportMode: iroh`（默认）且配了会合发现时，自动走全互联：每台主机同时起一个 serve（在 `/federation/iroh-ticket` 公布 ticket）并从会合服务发现**其他所有**节点，为每个节点建一条 dial。任意两节点两两双向互连（A↔B、A↔C、B↔C），`irohRole` 与 `irohTicket` 都不用填——每台主机既是 server 也是 client。面板状态点反映 peer 在线情况，链路类型可在面板读取。只有没配会合发现时，`irohRole: serve/dial` + `irohTicket` 才保留原来的静态单连语义。
 
@@ -238,3 +238,52 @@ federation 原是单向 push：对端只回 `invoke-event`(chunk) 与 `invoke-do
 0.0.32 的 `index.js` 启动期用宿主 `ctx.get('tools')` 探测 `restrict`/`guard` 决定是否宣告 `dispatch-guard-v1`；但 cordis 宿主沙箱 `sandboxTools`（`dsh-cordis-host-runner/lib/index.js:630-639`）刻意只暴露 `register`/`schemas`/`get`，不暴露这两项（安全设计，防止插件绕过 `ToolsService.execute` 的身份/策略管线），故任何 0.3.0-rc.3 宿主插件都会判守卫缺席。执行期 `installFedExecutionGuards`（`host/executor.js:156`）实际使用 `agent.ctx.tools`（派活 agent 作用域，有 `restrict`/`guard`），本可在首次派活后经 `onGuardState` 动态补宣告能力位；但 `dispatchGuardMissing` 前置拒绝又挡住首次派活，形成双向自锁。
 
 修复：启动期不再以宿主沙箱探测否决能力位，0.0.32+ 乐观宣告 `dispatch-guard-v1`；首次派活由 `agent.ctx.tools` 强制执行硬守卫，`onGuardState` 实测 `installed!==true && !allowGuardDegradation` 时立即撤回能力位并 fail-closed；`/federation/peers` 的 `self.capabilities` 改走 `capabilitiesForGuard(dispatchGuardReady)` 与 hello 一致；诊断文案说明宿主沙箱仅供诊断、执行期以 `agent.ctx.tools` 为准。保留硬守卫与 fail-closed，无需开启 `allowGuardDegradation`，也不改内核沙箱。回归 `test/dispatch-guard-diagnostics.mjs` 新增 cordis 宿主沙箱运行时断言；`npm run check` EXIT=0（52 套 e2e + pack，113 处 PASS）。issue 本地留档 `调查报告/issue-本地留档-20261223-guard-probe-deadlock.md`。
+
+### 守卫 catch 吞异常 = 诊断盲区（0.0.34 追加，2026-12-23）
+
+0.0.33 的 `installFedExecutionGuards`（`host/executor.js:156`）对 `restrict({deny})`（第 183 行）与 `guard(...)`（第 173 行）用空 `catch {}` 吞掉异常，统一回 `reason='tools.restrict and tools.guard unavailable'`；而 `/federation/diagnostics` 的 `kernelGuardProbe` 读 cordis 宿主沙箱 `ctx.get('tools')` 恒双 false。于是同版本三端均无法区分「`agent.ctx.tools` 确实没有 `restrict`/`guard`」与「二者存在但 `restrict()` 调用抛错（如 deny 列表或作用域不兼容）」，只能反复重载插件、重演 M9 降级循环。
+
+修复：两个 catch 捕获真实异常，经 `guardErrorDetail()` 脱敏（剥离 Windows/Unix 绝对路径与长随机串、单条限长 120 字）后收集为 `diagnostics`（`restrict-threw:` / `guard-threw:`）；固定 `reason` 与 `capability-forbidden` 码不变；`diagnostics` 透传 `onGuardState`、`onGuardFailure('fed-guard-degraded')`、fail-closed `detail`（≤400 字）与 `/federation/diagnostics` 的 `dispatchGuard` 检查项文案。同批修派活方收不到原因：`host/daemon.js` 收到 `invoke-done` 失败帧时透传 `framed.detail`（≤400 字），`federation_dispatch` 输出 schema 与渲染、`federation_result` 均展示 `detail`，`unsupported-capability` 提示改为引导核对 `/federation/diagnostics` 的 `dispatchGuard`。失败文本不回显宿主绝对路径。回归 `test/dispatch-guard-diagnostics.mjs` 第 7/8 组；`npm run check` 全绿。issue 本地留档 `调查报告/issue-本地留档-20261223-guard-catch诊断盲区.md`。
+
+### 没取证就改守卫 = 盲发版本（2026-12-23 追加）
+
+三端同为 DSH `0.3.0-rc.3` + `dsh-federation@0.0.33` 时，连续 0.0.30 / 0.0.32 / 0.0.33 都在守卫链路上改版本而未拿到接活端真实异常，回执又只给固定码 `capability-forbidden`，导致每版靠推断、反复降级。宪法 §2.5 据此确立「先取证 → 再 issue → 再动手」：无新运行态证据不许改代码、不许发新版本；跨主机问题必须取到接活端 `/federation/diagnostics` 完整文案与真实异常；自建取证脚本/替身本身须验证，若报错可能来自 harness（如手工 `ctx.extend({tools})` 绕过 cordis `createTraceable` 的 `this.ctx` 绑定），先排除假证据再据此改代码；同一问题连发两版未解即停发回取证。
+
+### 守卫方法解构丢失 this 绑定（2026-12-26 追加）
+
+补 `AuditLog.record` 落盘 `diagnostics` 后，双端 0.0.34 入站派活的真实异常终于可见：
+`restrict-threw: Cannot read properties of undefined (reading 'ctx')` 与 `guard-threw: Cannot read properties of undefined (reading 'guards')`。
+
+根因在 `host/executor.js` 的 `installFedExecutionGuards`：`const restrict = actx?.tools?.restrict` / `const guard = actx?.tools?.guard` 把方法解构后裸调。Cordis `createTraceable` 的 `createShadowMethod` 依赖调用时的 receiver（`this`）提供 agent scope ctx，而内核 `@deepseek-ai/dsh-tools` 的 `ToolsService.restrict()` 读 `this.ctx`（`scopeOf(this.ctx)`）、`guard()` 读 `this.guards.effect(this.ctx, ...)`；解构导致 `this === undefined`（ESM 严格模式），两个守卫必抛 TypeError，M9 fail-closed 拒绝入站派活并撤回 `dispatch-guard-v1`，派活方 `dispatchGuardMissing` 前置拒绝，形成双向自锁。之前在「没取证就改守卫」中被当作「测试替身假证据」的 `this.ctx` 绑定问题，实际正是生产代码自身的缺陷。
+
+修复：`installFedExecutionGuards` 保留 `actx.tools` receiver，改以 `tools.restrict({deny})` / `tools.guard(exec => ...)` 调用；`probe` 仍按 `typeof tools?.restrict === 'function'` 计算。回归 `test/dispatch-guard-diagnostics.mjs` 第 9 组（审计落 `diagnostics`）与第 10 组（`this` 敏感 ToolsService stub 断言安装成功且无异常）。issue 本地留档 `调查报告/issue-本地留档-守卫方法解构丢失this绑定-20261226.md`。
+
+### executor 异常空吞 = runtime-error 盲区（2026-12-26 追加）
+
+守卫修好后双端 0.0.34 开始双向派活 `[ok]`，但 17:22 起 win10 端突然连续立即返回裸 `runtime-error`（<1s），`federation_dispatch` 无 `[失败原因]`、审计无 `fed-guard-degraded`，无法区分 `agentLoop.create` 抛错、模型调用失败还是空正文。根因是 `host/executor.js` 的 `agentLoop.create` catch 空吞，空正文与 run 异常也不带 `detail`；而 `host/daemon.js:1218` / `:1043` 与工具层早已具备 `detail` 全链路透传能力，异常原因在 executor 层被丢弃。
+
+修复：三处补脱敏 `detail`——`agent-create-failed: …` / `agent-run-failed: …`（复用 `guardErrorDetail()`，剥离宿主绝对路径与长随机串，限长 120 字）与 `empty-assistant-text`。回归 `test/dispatch-guard-diagnostics.mjs` 第 11 组；issue 本地留档 `调查报告/issue-本地留档-executor异常吞没诊断盲区-20261226.md`。
+
+### daemon onInvoke 空吞 = 裸 runtime-error（2026-12-26 追加）
+
+win10 装上含 executor detail 的包（sha256 `607728b6…`）后仍立即回裸 `runtime-error`、`federation_dispatch` 无 `[失败原因]`。补查发现 `host/daemon.js:1235` 的 `onInvoke` catch 同样空吞异常，直接回裸 `runtime-error` 且不写 `detail`；`transport.send` catch 亦然。若异常发生在 `targetQueue.run` / `executor.run` 外层或 daemon 内部（`#rememberSettled`、`reply` 等），executor 补的 detail 根本进不了 `invoke-done` 帧。
+
+修复：两处补同口径脱敏 `detail`（`invoke-internal-error: …` / `transport-send-failed`，剥离宿主绝对路径与长随机串，限长 120 字），第 12 组回归 PASS，确保任何失败路径都带归因。
+
+### invoke() 失败 entry 丢 detail（2026-12-26 追加）
+
+win10 17:59:51 重启并确认运行含 `invoke-internal-error` 的新包后，派活仍无 `[失败原因]`。逐行复核 `index.js` 的 `invoke()`（1087–1195）发现真正断点在本机：失败 `entry`（1156–1167，同时供 `recordResult` 落结果表）与 `if (!result.ok) return {...}`（1184–1193）两处均未带 `result.detail`；对端 `invoke-done` 与 `host/daemon.js:1043` 已透传的 `detail` 全被这里截断。0.0.34 第 8 组回归只测 daemon 层与 schema/render 字符串，未测 `invoke()` 的 entry 构造，形成假绿。
+
+修复：两处补 `...(typeof result.detail === 'string' ? { detail: result.detail } : {})`，第 8 组补断言两处透传。
+
+### autoResumeSession 撞已存在 session（2026-12-26 追加）
+
+detail 链路打通后，win10 入站立即暴露真实异常 `agent-create-failed: session "<redacted>" already exists`（内核 `dsh-session-store/lib/index.js:1266` 的 `if (this.store.has(id)) throw new Error(...)`）。0.0.27 的自动续接让同 target 复用本机 `var/federation-sessions.json` 里最近 `fed-` 会话 ID，但 `executor.js` 用 `ctx.agentLoop.create(state.sessionId, ...)` 是**新建语义**；win10 端该持久化会话在重启后仍在，于是每次入站派活必抛 `already exists`，连续 `runtime-error` 全断（而 win10 → 本机出站正常，因其未复用该 ID）。
+
+修复：`executor.js` 捕获 `already exists` 时降级新建同 `fed-` 前缀会话一次并标 `sessionRecreated:true`，守卫、防回环与错误脱敏不变；第 13 组回归 PASS。issue 本地留档 `调查报告/issue-本地留档-executor异常吞没诊断盲区-20261226.md`。
+
+### 续接会话 UNKNOWN_MODEL 无回退（2026-12-26 追加）
+
+`turn/end.data.reason` 脱敏摘要给出最终真因：`error:UNKNOWN_MODEL (pi-ai provider "workbuddy" has no configured model "hy4flash-free")`。跨主机 `modelChain` 不一致时，win10 首候选 `workbuddy/hy4flash-free` 在其内核未配置；而 `executor.js:704` 对续接会话（`autoResumeSession` 带 `sessionId`）强制 `candidates = fallbackChain.slice(0, 1)`，只试首候选、禁止回退，于是每次必 `UNKNOWN_MODEL` → 空正文 → `runtime-error`。dsh-go 首候选可用故正常。
+
+修复：仅对 `UNKNOWN_MODEL`（模型不存在，属跨主机配置差异）开特例——续接会话首候选报该错时，允许沿 `fallbackChain` 在同一会话通过 `state.agent.model.select` 切下一个模型，不新建会话；普通 `runtime-error`/timeout/cancelled 仍不回退。`test/model-fallback.mjs` 新增 `resume-unknown-model` 回归并保留既有「显式 sessionId 不回退」断言。
