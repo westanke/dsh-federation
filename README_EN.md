@@ -42,4 +42,6 @@ Issues and PRs welcome: [Gitee main](https://gitee.com/westanke/dsh-federation) 
 
 Original code; icon and preview image are original SVG.
 
+Licensed under the [MIT License](LICENSE), declared in `package.json` and the published npm package.
+
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information on that site.

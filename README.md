@@ -42,4 +42,6 @@
 
 代码原创，图标与预览图为原创 SVG。
 
+本项目采用 [MIT License](LICENSE) 授权，已在 `package.json` 与 npm 包中声明。
+
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。

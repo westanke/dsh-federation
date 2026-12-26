@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35 (2026-12-26)
+
+- **补 LICENSE 并在 npm 包中声明，同步 GitHub 从站**：仓库与 npm 包此前均缺 license，连锁阻塞多个插件市场收录（含 dshopen.org Issue #1243 要求补 LICENSE 并在已发布包中声明）。新增仓库根 `LICENSE`（MIT，Copyright (c) 2026 westanke163，与 DSH 生态插件一致），`package.json` 补 `license: "MIT"` 与 `author: "westanke163"`，README 中英同步许可说明；GitHub 从站同步至 0.0.35，消除索引因从站落后而停在 0.0.33 的问题。`npm run check` EXIT=0。
+
 ## 0.0.34 (2026-12-26)
 
 - **修会话页胶囊浮层无样式并改版为模态弹窗**（issue 本地留档 `调查报告/issue-本地留档-会话页胶囊浮层样式与弹窗改版-20261226.md`，取证见 `调查报告/调查报告-会话页胶囊浮层无样式-20261226.md`）：`client.js` 的 `<style>{css()}</style>` 原只在 `FederationPanel`（`plugins.tab` 设置页）内渲染，未打开设置页的会话里 `StatusCapsule` 注入 `conversation.input.left` / `conversation.composer.dock` 后所有 `.dsh-fed-*` 类均无样式，浮层以裸文本铺在对话区。改为会话页胶囊自身也注入样式（不依赖设置页），浮层改为视口居中的模态弹窗（遮罩 + 卡片 + 关闭按钮 + ESC / 点遮罩关闭），分区整理在线节点（能力小标签、角色徽章、选中高亮）、快速派活、回执与任务板（状态徽章 + 绝对时间）；主题变量仍限白名单。`test/panel-ux.mjs` 补静态契约与真渲染回归，`npm run check` 全绿。随 0.0.34 发布。
