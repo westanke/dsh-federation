@@ -27,7 +27,7 @@
 ## 1. 本项目是什么（一句话与边界）
 
 - **定位**：一个**自包含**的 DSH 插件，让多台 DSH 服务端互相派活、互相通信、互传文件。
-- **自包含的含义**：直接走 Cordis 宿主服务（`ctx.agentLoop` / `ctx.webServer` / `ctx.effect`），**不依赖 `dsh-remote-bridge` 的任何设施**——这是本插件能独立加载的关键。
+- **自包含的含义**：直接走 Cordis 宿主服务（`ctx.agents` / `ctx.agentLoop` 兼容 / `ctx.webServer` / `ctx.effect`），**不依赖 `dsh-remote-bridge` 的任何设施**——这是本插件能独立加载的关键。
 - **组成**：联邦 daemon（TCP + iroh/mesh/Git ticket 发现）、真实 agent 执行器、Web 面板、CLI、安全审计、跨主机文件传输。
 - **不做什么**：不跑内核、不做移动端 UI、不替代 `dsh-remote-bridge`；WebUI 面板是桌面端设置入口，不与 `dsh-web-mobile` 竞争。
 - **版本口径**：插件从 `0.0.1` 起发布；`engines.dsh` 是内核版本要求，与插件版本无关（当前 `>=0.3.0-rc.1`，从 0.3.0-rc.1 起兼容，覆盖 0.3.x / 0.4.x 正式版与 rc）。
@@ -240,6 +240,7 @@ test/*.mjs               ← e2e（17 套）
 - `daemon onInvoke 空吞 = 裸 runtime-error` — `host/daemon.js` 的 `onInvoke` catch 与 `transport.send` catch 同样必须带脱敏 `detail`（`invoke-internal-error:` / `transport-send-failed`），否则 executor 外层或 daemon 内部异常进不了 `invoke-done` 帧；回归 `test/dispatch-guard-diagnostics.mjs` 第 12 组。
 - `invoke() 失败 entry 丢 detail` — `index.js` 的 `invoke()` 失败 `entry`（写结果表）与 `!ok return` 两处都必须带 `result.detail`，否则对端 `invoke-done` 与 daemon 层透传全被本机截断；只测 daemon 层与 schema/render 字符串会假绿。回归 `test/dispatch-guard-diagnostics.mjs` 第 8 组断言两处透传。
 - `autoResumeSession 撞已存在 session` — `executor.js` 用 `agentLoop.create` 是新建语义，复用 `federation-sessions.json` 的 `fed-` ID 若在对端持久化会话表已存在会抛 `session "<id>" already exists` 导致入站全断；捕获后降级新建同前缀会话一次并标 `sessionRecreated:true`。回归 `test/dispatch-guard-diagnostics.mjs` 第 13 组。
+- `0.4.0 移除 agentLoop.create` — DSH 0.4.0-alpha.2 起 `ctx.agentLoop.create` 已移除，建 agent 改用 `ctx.agents.create({ sessionId, agentOptions, meta })`（返回 `{ agent, dispose }`，取 `agent`）；`agents` 不进静态 inject（0.3.x 无此服务，进了会让 0.3.x 整包激活失败），由 `host/executor.js` 用 `ctx.get('agents', false)` 动态探测，探测不到时回落 `ctx.agentLoop.create(sessionId, agentOptions, meta)`。autoResume 撞已存在会话的重建也走同一 `createFedAgent`。现有测试替身仍 stub `agentLoop`（覆盖 0.3.x 回落），0.4.x 路径无独立 stub。回归见 `test/cwd-meta.mjs` / `test/e2e.mjs`；`engines.dsh` 同步放宽为 `>=0.3.0-rc.1`。
 - `续接会话 UNKNOWN_MODEL 无回退` — 跨主机 `modelChain` 不一致时续接会话只取首候选（`executor.js:704`），若该模型在对端内核未配置会 `error:UNKNOWN_MODEL` 导致空正文全断；仅对 `UNKNOWN_MODEL` 特例允许同会话 `model.select` 沿 `fallbackChain` 切下一个，普通失败仍不回退。`turn/end.data.reason` 脱敏摘要用于定位（`agent/error` 只 emit 不落 session）。回归 `test/model-fallback.mjs` 的 `resume-unknown-model`。
 
 ---

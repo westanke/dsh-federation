@@ -287,3 +287,11 @@ detail 链路打通后，win10 入站立即暴露真实异常 `agent-create-fail
 `turn/end.data.reason` 脱敏摘要给出最终真因：`error:UNKNOWN_MODEL (pi-ai provider "workbuddy" has no configured model "hy4flash-free")`。跨主机 `modelChain` 不一致时，win10 首候选 `workbuddy/hy4flash-free` 在其内核未配置；而 `executor.js:704` 对续接会话（`autoResumeSession` 带 `sessionId`）强制 `candidates = fallbackChain.slice(0, 1)`，只试首候选、禁止回退，于是每次必 `UNKNOWN_MODEL` → 空正文 → `runtime-error`。dsh-go 首候选可用故正常。
 
 修复：仅对 `UNKNOWN_MODEL`（模型不存在，属跨主机配置差异）开特例——续接会话首候选报该错时，允许沿 `fallbackChain` 在同一会话通过 `state.agent.model.select` 切下一个模型，不新建会话；普通 `runtime-error`/timeout/cancelled 仍不回退。`test/model-fallback.mjs` 新增 `resume-unknown-model` 回归并保留既有「显式 sessionId 不回退」断言。
+
+### 0.4.0 移除 agentLoop.create
+
+DSH 0.4.0-alpha.2 起 `ctx.agentLoop.create(sessionId, agentOptions, meta)` 已移除，建 agent 改用 `ctx.agents.create({ sessionId, agentOptions, meta })`，返回 `{ agent, dispose }`（executor 取 `agent` 后沿用既有 `followup`/`whenIdle`/`session.ownEvents` 流程）。
+
+`agents` 不进静态 `inject`：0.3.x 没有这个服务，写进硬依赖会让 0.3.x 整包激活失败。`host/executor.js` 用 `ctx.get('agents', false)` 做可选探测（与既有非 baseline 服务同口径），探测到 `create` 方法就走 `ctx.agents.create`，否则回落 `ctx.agentLoop.create`；`autoResumeSession` 撞已存在会话时的重建也走同一个 `createFedAgent`，两条路径不会分叉。静态 `inject: ['webServer', 'agentLoop']` 保持不变（`agentLoop` 服务在 0.4.x 仍存在，只是没有 `create` 方法）。
+
+回归：现有测试替身仍 stub `agentLoop`，覆盖 0.3.x 回落路径；0.4.x 的 `ctx.agents.create` 分支尚无独立 stub 断言。`npm run check` EXIT=0。issue 本地留档 `调查报告/issue-本地留档-20261229-compat-040.md`。

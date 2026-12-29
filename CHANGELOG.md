@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36 (2026-12-29)
+
+- **适配 DSH 0.4.0**：DSH 0.4.0-alpha.2 起移除 `ctx.agentLoop.create`，`host/executor.js` 建 agent 改走 `ctx.agents.create({ sessionId, agentOptions, meta })`（返回 `{ agent, dispose }`，取 `agent`），`ctx.get('agents', false)` 动态探测、静态 `inject` 保持 `['webServer', 'agentLoop']` 不变，0.3.x 无 `ctx.agents` 时回落 `ctx.agentLoop.create(sessionId, agentOptions, meta)`；`autoResumeSession` 撞已存在会话的重建同走该路径。`engines.dsh` 由 `>=0.3.0-rc.1 <0.4.0` 放宽为 `>=0.3.0-rc.1`（覆盖 0.3.x / 0.4.x）。文档同步：`docs/TECHNICAL.md` / `docs/TECHNICAL.en.md` 架构与验证状态、`AGENTS.md` §1/§6（新坑位 `0.4.0 移除 agentLoop.create`）、`docs/DETAIL.zh.md` 同名锚点。`npm run check` EXIT=0（全量 `node --check` + 全部 `test/*.mjs` e2e + `npm pack --dry-run`）。
+
 ## 0.0.35 (2026-12-26)
 
 - **补 LICENSE 并在 npm 包中声明，同步 GitHub 从站**：仓库与 npm 包此前均缺 license，连锁阻塞多个插件市场收录（含 dshopen.org Issue #1243 要求补 LICENSE 并在已发布包中声明）。新增仓库根 `LICENSE`（MIT，Copyright (c) 2026 westanke163，与 DSH 生态插件一致），`package.json` 补 `license: "MIT"` 与 `author: "westanke163"`，README 中英同步许可说明；GitHub 从站同步至 0.0.35，消除索引因从站落后而停在 0.0.33 的问题。`npm run check` EXIT=0。
