@@ -2,11 +2,12 @@
  * 联邦派活的真实 agent 执行器（dsh-federation 插件 · 独立实现）。
  *
  * 把对端派来的 invoke.params.prompt 交给**本机 DSH agent 真正执行**，不是回显。
- * 与 bridge 版本的区别：这里直接用 Cordis 宿主服务（ctx.agentLoop / ctx.agentPresets），
+ * 与 bridge 版本的区别：这里直接用 Cordis 宿主服务（ctx.agents / ctx.agentLoop / ctx.agentPresets），
  * 不依赖 dsh-remote-bridge 的任何设施——这是本插件能独立加载的关键。
  *
  * 执行链路：
- *   1. ctx.agentLoop.create(sessionId 或 randomUUID, agentOptions, {cwd}) 建/续 running agent；
+ *   1. 0.4.0 起用 ctx.agents.create({ sessionId, agentOptions, meta: {cwd} })，
+ *      0.3.x 回落 ctx.agentLoop.create(sessionId, agentOptions, {cwd})；
  *   2. agent.followup(userMessage) 投递（可选历史上下文 +）本次 prompt 并唤醒；
  *   3. await agent.whenIdle() 等本轮跑完；
  *   4. 从 agent.session.ownEvents() 的 assistant/message 提取正文作为最终结果。
@@ -369,6 +370,23 @@ export function createAgentExecutor(ctx, options = {}) {
           ? { reasoningEffort: item.reasoningEffort.trim().slice(0, 32) } : {}),
       }))
     : []
+
+  // DSH 0.4.0-alpha.2 移除 ctx.agentLoop.create()，改由 ctx.agents.create({ sessionId, agentOptions, meta })
+  // 返回 { agent, dispose }。0.3.x 没有 ctx.agents 服务，用可选探测保持双版本兼容。
+  let agentsRegistry
+  try {
+    const candidate = typeof ctx.get === 'function' ? ctx.get('agents', false) : ctx.agents
+    if (candidate && typeof candidate.create === 'function') agentsRegistry = candidate
+  } catch { agentsRegistry = undefined }
+
+  /** 建 Agent：0.4.x 走 ctx.agents.create，0.3.x 回落 ctx.agentLoop.create；统一返回裸 Agent。 */
+  const createFedAgent = async (sessionId, agentOptions, meta) => {
+    if (agentsRegistry) {
+      const handle = await agentsRegistry.create({ sessionId, agentOptions, meta })
+      return handle?.agent ?? handle
+    }
+    return await ctx.agentLoop.create(sessionId, agentOptions, meta)
+  }
   // 会话 cwd 必须是明确的路径：内核以 meta.cwd 决定会话落盘分区，
   // meta.cwd === undefined 会落 _no-cwd，UI 按工作目录分区加载时找不到 → session/not-found。
   // 优先级：面板配置的 cwd > 宿主默认工作目录 > 进程 cwd（始终为绝对路径）。
@@ -479,14 +497,14 @@ export function createAgentExecutor(ctx, options = {}) {
     if (!state.agent) {
       try {
         try {
-          state.agent = await ctx.agentLoop.create(state.sessionId, modelSelection, meta)
+          state.agent = await createFedAgent(state.sessionId, modelSelection, meta)
         } catch (err) {
           // 0.0.27 autoResumeSession 复用最近 fed- 会话，但该 ID 在对端内核持久化会话表里
           // 可能已存在（如重启后会话仍在），agentLoop.create 是新建语义会抛
           // `session "<id>" already exists`，导致入站全断。降级为同前缀新会话一次。
           if (!String(err?.message || '').includes('already exists')) throw err
           const fresh = `fed-${randomUUID()}`
-          state.agent = await ctx.agentLoop.create(fresh, modelSelection, meta)
+          state.agent = await createFedAgent(fresh, modelSelection, meta)
           state.sessionId = fresh
           state.sessionRecreated = true
         }

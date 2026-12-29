@@ -111,6 +111,8 @@ const localStartedAtOf = row => {
 }
 
 // webServer 是硬依赖：REST 面给面板读状态、派活。声明 inject 才能访问 ctx.webServer。
+// `agents` 是 DSH 0.4.0-alpha.2 起的 Agent 注册表；0.3.x 没有这个服务，
+// 所以不进静态 inject（硬依赖会让 0.3.x 整体不激活），由 executor 动态探测后使用。
 export const inject = ['webServer', 'agentLoop']
 
 /**
