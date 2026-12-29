@@ -76,6 +76,11 @@ jobs:
           # 同时排除 GitHub 保留的 refs/pull/*（会被拒：deny updating a hidden ref）。
           git config --unset-all remote.origin.mirror || true
           git config --unset-all remote.origin.push || true
+          # R5 后 origin 仍指向源站（Gitee/AtomGit）——必须先把 push URL 改到 GitHub，
+          # 否则带 GitHub token 的 extraheader 会打到源站（2026-12-29 实锤：clone 成功后
+          # push 报 fatal: could not read Username for 'https://gitee.com'）。token 仍只走
+          # 一次性 header，不写进 URL 或 .git/config。
+          git remote set-url --push origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -c "http.extraheader=Authorization: basic ${AUTH_HEADER}" push --prune origin \
             'refs/heads/*:refs/heads/*' \
             'refs/tags/*:refs/tags/*'
