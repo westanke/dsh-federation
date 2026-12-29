@@ -43,23 +43,30 @@ jobs:
           trap 'rm -rf "$WORK"' EXIT
           SRC_LABEL=""
           SRC_URL=""
+          # 源站必须真的能 clone 才算可用：ls-remote 成功不等于 clone 成功
+          # （Gitee 偶发对匿名 clone 要求认证 —— 2026-12-29 实锤：本仓 Gitee 仓
+          # ls-remote 通过、git clone --mirror 报 could not read Username）。
           for entry in \
             "Gitee|https://gitee.com/westanke/dsh-federation.git" \
             "AtomGit|https://atomgit.com/westanke163/dsh-federation.git"; do
             label="${entry%%|*}"; url="${entry#*|}"
             echo "探测源站：$label"
-            if git ls-remote --heads "$url" >/dev/null 2>&1; then
+            if ! git ls-remote --heads "$url" >/dev/null 2>&1; then
+              echo "$label 不可达，尝试下一个源"
+              continue
+            fi
+            rm -rf "$WORK/mirror.git"
+            if git clone --mirror "$url" "$WORK/mirror.git" >/dev/null 2>&1; then
               SRC_LABEL="$label"; SRC_URL="$url"
-              echo "$label 可达，选作本次同步源"
+              echo "$label 可 clone，选作本次同步源"
               break
             fi
-            echo "$label 不可达，尝试下一个源"
+            echo "$label ls-remote 通但 clone 失败，尝试下一个源"
           done
           if [ -z "$SRC_URL" ]; then
-            echo "::error::Gitee 与 AtomGit 均不可达，本次跳过"
+            echo "::error::所有源站均无法 clone，本次跳过"
             exit 1
           fi
-          git clone --mirror "$SRC_URL" "$WORK/mirror.git"
           cd "$WORK/mirror.git"
           : "${MIRROR_PAT:?仓库 secret MIRROR_PAT 未配置（建议最小权限 fine-grained PAT / App token）}"
           # R5：凭据只走一次性 HTTP header，不写入 .git/config（避免 token 落盘/随 push 泄漏）。
